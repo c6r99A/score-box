@@ -1,0 +1,37 @@
+{
+  "events": [
+    {
+      "id": "401882763",
+      "date": "2026-12-20T20:00Z",
+      "name": "Real Madrid at Deportivo",
+      "competitions": [
+        {
+          "id": "401882763",
+          "competitors": [
+            {
+              "id": "90",
+              "homeAway": "home",
+              "score": "2",
+              "team": { "id": "90", "abbreviation": "DEP", "shortDisplayName": "Deportivo" }
+            },
+            {
+              "id": "86",
+              "homeAway": "away",
+              "score": "2",
+              "team": { "id": "86", "abbreviation": "RMA", "shortDisplayName": "Real Madrid" }
+            }
+          ],
+          "status": {
+            "displayClock": "90'+5'",
+            "period": 2,
+            "type": { "state": "post", "completed": true, "detail": "FT", "shortDetail": "FT" }
+          }
+        }
+      ],
+      "status": {
+        "displayClock": "90'+5'",
+        "type": { "state": "post", "completed": true, "detail": "FT" }
+      }
+    }
+  ]
+}

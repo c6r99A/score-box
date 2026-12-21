@@ -1,0 +1,7 @@
+dependencies:
+  idf: ">=6.1"
+  # Build against the framework's patched esp_xiaozhi (vendor/) instead of the
+  # registry release: mosaico_voice needs the chat MCP activity and audio
+  # session generation fields that only the vendored copy carries.
+  espressif/esp_xiaozhi:
+    override_path: "../../../sdk-upstream/mosaico-idea-sdk-main/vendor/espressif__esp_xiaozhi"

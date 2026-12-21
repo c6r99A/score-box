@@ -1,0 +1,12 @@
+# Product-owned partition selection. Board, recovery, USB, rollback and crash
+# settings are inherited from the framework's sdkconfig.mosaico.defaults.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# 比分盒：纯比分挂屏器。无对话、无唤醒词、无云端语音。
+# MOSAICO_XIAOZHI_ENABLE 是 mosaico_voice 的总开关；关掉它后 MOSAICO_WAKE_* /
+# MOSAICO_VOICE_* / MOSAICO_AFE_* 由 Kconfig 依赖链自动关闭，且
+# tools/verify_sdkconfig.py 会自动走 --without-xiaozhi 通道。
+CONFIG_MOSAICO_XIAOZHI_ENABLE=n
+CONFIG_AUDIO_DECODER_OPUS_SUPPORT=n
+CONFIG_AUDIO_ENCODER_OPUS_SUPPORT=n

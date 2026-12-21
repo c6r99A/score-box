@@ -1,0 +1,35 @@
+{
+  "schema": "mosaico-ideas/project-release/1",
+  "project": {
+    "title": "比分盒 · 8-bit 足球比分",
+    "content_type": "software",
+    "category_id": 30,
+    "tags": ["足球", "比分", "8-bit", "复古游戏", "实时数据", "桌面摆件"]
+  },
+  "firmware": "ideas/fw/score-box-1.1.0.irisfw",
+  "website": {
+    "readme": "ideas/readme.md",
+    "covers": [
+      "ideas/cover-1.png",
+      "ideas/cover-2.png",
+      "ideas/cover-3.png"
+    ]
+  },
+  "device": {
+    "default_locale": "zh-CN",
+    "presentations": {
+      "zh-CN": {
+        "name": "比分盒",
+        "description": "8-bit 复古风的实时足球比分，只盯八支球队。进球有点球、红牌专属画面，配 8-bit 音效、震动和六灯跑马灯。",
+        "font": "ideas/assets/font-zh.otf",
+        "icon": "ideas/assets/icon.png"
+      },
+      "en": {
+        "name": "Score Box",
+        "description": "8-bit live football scores for eight clubs, with dedicated penalty and red-card screens, chiptune alerts, haptics and a six-LED chase.",
+        "font": "ideas/assets/font-en.otf",
+        "icon": "ideas/assets/icon.png"
+      }
+    }
+  }
+}

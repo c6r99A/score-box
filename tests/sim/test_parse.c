@@ -1,0 +1,191 @@
+/* Score Box — model/parser/goal/guard unit tests (no UI, no network). */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "score_model.h"
+
+static char *load(const char *name)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", SCORE_TEST_FIXTURES, name);
+    FILE *f = fopen(path, "rb");
+    assert(f != NULL);
+    fseek(f, 0, SEEK_END);
+    const long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)len + 1u);
+    assert(buf != NULL);
+    const size_t got = fread(buf, 1, (size_t)len, f);
+    fclose(f);
+    buf[got] = '\0';
+    return buf;
+}
+
+static void test_teams(void)
+{
+    assert(sc_team_count() == 8);
+    assert(sc_team_index_by_id("86") == 0);
+    assert(sc_team_index_by_id("364") == 7);
+    assert(sc_team_index_by_id("9999") == -1);
+    for (int i = 0; i < SC_TEAM_COUNT; ++i) {
+        for (int j = i + 1; j < SC_TEAM_COUNT; ++j) {
+            assert(strcmp(sc_teams()[i].espn_id, sc_teams()[j].espn_id) != 0);
+        }
+    }
+}
+
+static void test_parse_live(void)
+{
+    char *json = load("espn_esp1_live.json");
+    sc_match_t out[SC_MAX_MATCHES];
+    const int n = sc_parse_league(json, strlen(json), 1, out, SC_MAX_MATCHES);
+    assert(n == 1); /* only the match with Real Madrid survives the filter */
+
+    assert(strcmp(out[0].id, "401882763") == 0);
+    assert(strcmp(out[0].league_tag, "西甲") == 0);
+    assert(strcmp(out[0].home_abbr, "DEP") == 0);
+    assert(strcmp(out[0].away_abbr, "皇马") == 0);
+    assert(strcmp(out[0].home_name, "Deportivo") == 0);
+    assert(strcmp(out[0].away_name, "皇家马德里") == 0);
+    assert(strcmp(out[0].away_id, "86") == 0);
+    assert(out[0].home_score == 1 && out[0].away_score == 2);
+    assert(out[0].state == SC_STATE_LIVE);
+    assert(out[0].minute == 63);
+    assert(strcmp(out[0].detail, "63'") == 0);
+    assert(out[0].start_epoch > 0);
+    free(json);
+}
+
+static void test_parse_ft(void)
+{
+    char *json = load("espn_esp1_ft.json");
+    sc_match_t out[SC_MAX_MATCHES];
+    const int n = sc_parse_league(json, strlen(json), 1, out, SC_MAX_MATCHES);
+    assert(n == 1);
+    assert(out[0].state == SC_STATE_FINAL);
+    assert(strcmp(out[0].detail, "FT") == 0);
+    assert(out[0].minute == -1);
+    free(json);
+}
+
+static void test_parse_unrelated_and_empty(void)
+{
+    char *live = load("espn_esp1_live.json");
+    /* Filtering: the Elche/Alaves match has no tracked club. When only that
+     * match is present, nothing is emitted. */
+    const char *only_unrelated =
+        "{\"events\":[{\"id\":\"1\",\"competitions\":[{\"competitors\":["
+        "{\"homeAway\":\"home\",\"score\":\"0\",\"team\":{\"id\":\"96\",\"abbreviation\":\"ALA\",\"shortDisplayName\":\"Alaves\"}},"
+        "{\"homeAway\":\"away\",\"score\":\"0\",\"team\":{\"id\":\"3751\",\"abbreviation\":\"ELC\",\"shortDisplayName\":\"Elche\"}}]}]}]}";
+    sc_match_t out[SC_MAX_MATCHES];
+    assert(sc_parse_league(only_unrelated, strlen(only_unrelated), 1, out, SC_MAX_MATCHES) == 0);
+
+    char *empty = load("espn_empty.json");
+    assert(sc_parse_league(empty, strlen(empty), 0, out, SC_MAX_MATCHES) == 0);
+
+    /* A truncated payload must not read past the buffer or crash. */
+    const size_t cut = strlen(live) / 2u;
+    (void)sc_parse_league(live, cut, 1, out, SC_MAX_MATCHES);
+    free(empty);
+    free(live);
+}
+
+static void test_board_and_goals(void)
+{
+    char *live = load("espn_esp1_live.json");
+    char *goal = load("espn_esp1_goal.json");
+    char *ft = load("espn_esp1_ft.json");
+
+    sc_board_t board;
+    sc_board_init(&board);
+    assert(board.count == 0);
+
+    sc_match_t list[SC_MAX_MATCHES];
+    int n = sc_parse_league(live, strlen(live), 1, list, SC_MAX_MATCHES);
+    sc_board_t prev = board;
+    sc_board_merge_league(&board, 1, list, n, 1000u);
+    assert(board.count == 1);
+    assert(board.live_mask == (1u << 1));
+    assert(sc_board_live_count(&board) == 1);
+    assert(sc_league_poll_interval_ms(&board, 1) == SC_POLL_LIVE_MS);
+    assert(sc_league_poll_interval_ms(&board, 0) == SC_POLL_IDLE_MS);
+
+    sc_goal_t goals[4];
+    assert(sc_detect_goals(&prev, &board, goals, 4) == 0); /* first sighting is not a goal */
+
+    prev = board;
+    n = sc_parse_league(goal, strlen(goal), 1, list, SC_MAX_MATCHES);
+    sc_board_merge_league(&board, 1, list, n, 40000u);
+    assert(board.count == 1);
+    assert(sc_detect_goals(&prev, &board, goals, 4) == 1);
+    assert(strcmp(goals[0].team_abbr, "皇马") == 0);
+    assert(goals[0].home_score == 1 && goals[0].away_score == 3);
+    assert(goals[0].minute == 71);
+
+    prev = board;
+    n = sc_parse_league(ft, strlen(ft), 1, list, SC_MAX_MATCHES);
+    sc_board_merge_league(&board, 1, list, n, 60000u);
+    assert(board.m[0].state == SC_STATE_FINAL);
+    assert(board.live_mask == 0);
+    assert(sc_league_poll_interval_ms(&board, 1) == SC_POLL_IDLE_MS);
+    assert(sc_detect_goals(&prev, &board, goals, 4) == 0); /* no alert on the final whistle */
+
+    /* An empty league payload clears that league's stale rows. */
+    sc_board_merge_league(&board, 1, NULL, 0, 70000u);
+    assert(board.count == 0);
+
+    free(live);
+    free(goal);
+    free(ft);
+}
+
+static void test_guard(void)
+{
+    sc_guard_t g;
+    sc_guard_init(&g, 0u);
+    assert(sc_guard_update(&g, 0u) == SC_GUARD_NORMAL);
+    assert(g.dx == 0 && g.dy == 0);
+
+    /* The composition must move: after one shift period the offset changes. */
+    (void)sc_guard_update(&g, 1000u);
+    const int16_t dx1 = g.dx, dy1 = g.dy;
+    (void)sc_guard_update(&g, 2000u);
+    assert(g.dx != dx1 || g.dy != dy1);
+
+    assert(sc_guard_update(&g, SC_GUARD_DIM_AFTER_MS + 1u) == SC_GUARD_DIM);
+    assert(sc_guard_dim_alpha(SC_GUARD_DIM) > 0);
+    assert(sc_guard_update(&g, SC_GUARD_SAVER_AFTER_MS + 1u) == SC_GUARD_SAVER);
+    assert(sc_guard_update(&g, SC_GUARD_DEEP_AFTER_MS + 1u) == SC_GUARD_DEEP);
+
+    /* Drift stays inside the documented radius for every mode. */
+    for (uint32_t t = 0; t < 300000u; t += 500u) {
+        (void)sc_guard_update(&g, t);
+        assert(g.dx >= -14 && g.dx <= 14);
+        assert(g.dy >= -14 && g.dy <= 14);
+    }
+
+    sc_guard_touch(&g, 300001u);
+    assert(g.mode == SC_GUARD_NORMAL);
+    assert(g.dx == 0 && g.dy == 0);
+
+    /* The wash fires once per period. */
+    sc_guard_t w;
+    sc_guard_init(&w, 0u);
+    assert(!sc_guard_take_wash(&w, 1000u));
+    assert(sc_guard_take_wash(&w, SC_GUARD_WASH_PERIOD_MS));
+    assert(!sc_guard_take_wash(&w, SC_GUARD_WASH_PERIOD_MS + 1000u));
+}
+
+int main(void)
+{
+    test_teams();
+    test_parse_live();
+    test_parse_ft();
+    test_parse_unrelated_and_empty();
+    test_board_and_goals();
+    test_guard();
+    printf("score_logic: ok\n");
+    return 0;
+}
