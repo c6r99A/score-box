@@ -53,11 +53,10 @@ add_executable(score_view_test
     "${PRODUCT_ROOT}/main/score_app.c"
     "${PRODUCT_ROOT}/main/score_render.c"
     "${PRODUCT_ROOT}/main/score8_render.c"
+    "${PRODUCT_ROOT}/main/score8_board.c"
     "${PRODUCT_ROOT}/main/score8_cn_font.c"
     "${PRODUCT_ROOT}/main/score_model.c"
     "${PRODUCT_ROOT}/main/score_parse.c"
-    "${PRODUCT_ROOT}/main/score_font.c"
-    "${PRODUCT_ROOT}/main/gen/mb_fonts_data.c"
     "${PRODUCT_ROOT}/main/score_net.c"
     "${PRODUCT_ROOT}/main/score_alert.c"
     "${PRODUCT_ROOT}/main/score_led.c")
@@ -79,3 +78,8 @@ target_link_libraries(score_view_test PRIVATE
     mosaico::gfx
     mosaico::canvas_font)
 add_test(NAME score_view COMMAND score_view_test)
+# The host build reads club badges from disk instead of the flash table the
+# firmware uses, so point it at the same dist/crest the widget ships. Without
+# this every badge slot falls back to a first-character tile.
+set_tests_properties(score_view PROPERTIES
+    ENVIRONMENT "SCORE_CREST_DIR=${PRODUCT_ROOT}/dist/crest")

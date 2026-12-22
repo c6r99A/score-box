@@ -321,7 +321,7 @@ static void draw_saver_face(mosaico_canvas_t *c, const sc_view_t *v, int x0, int
         char score[24];
         snprintf(score, sizeof(score), "%d - %d", (int)live->home_score,
                  (int)live->away_score);
-        char names[48];
+        char names[64];
         snprintf(names, sizeof(names), "%s  %s", live->home_abbr, live->away_abbr);
         sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 196, names, 12, 1, SC_C_MUTED);
         sc8_text(c, x0 + 20+SC_LCD_W - 40/2, y0 + 224, score, 20, 1, SC_C_TEXT);

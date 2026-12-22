@@ -1,0 +1,37 @@
+{
+  "events": [
+    {
+      "id": "401882999",
+      "date": "1970-01-01T00:30:00Z",
+      "name": "Real Madrid at Deportivo",
+      "competitions": [
+        {
+          "id": "401882999",
+          "competitors": [
+            {
+              "id": "90",
+              "homeAway": "home",
+              "score": "0",
+              "team": { "id": "90", "abbreviation": "DEP", "shortDisplayName": "Deportivo" }
+            },
+            {
+              "id": "86",
+              "homeAway": "away",
+              "score": "0",
+              "team": { "id": "86", "abbreviation": "RMA", "shortDisplayName": "Real Madrid" }
+            }
+          ],
+          "status": {
+            "displayClock": "0'",
+            "period": 0,
+            "type": { "state": "pre", "completed": false, "detail": "Thu, January 1", "shortDetail": "1/1" }
+          }
+        }
+      ],
+      "status": {
+        "displayClock": "0'",
+        "type": { "state": "pre", "completed": false, "detail": "Thu, January 1" }
+      }
+    }
+  ]
+}

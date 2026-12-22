@@ -46,6 +46,10 @@ typedef enum {
     SC_EV_PENALTY = 2,
     SC_EV_OWN = 3,
     SC_EV_RED = 7,
+    /* A penalty that was missed or saved: no scoreline change, so it can only
+     * come from the details feed -- and it needs its own cue, because a miss
+     * sounding like a goal is worse than silence. */
+    SC_EV_MISS = 8,
 } sc_ev_t;
 
 typedef struct {
@@ -149,7 +153,7 @@ typedef enum {
 #define SC_GUARD_DIM_AFTER_MS   60000u
 #define SC_GUARD_SAVER_AFTER_MS 180000u
 #define SC_GUARD_DEEP_AFTER_MS  600000u
-#define SC_GUARD_WASH_PERIOD_MS 300000u
+#define SC_GUARD_WASH_PERIOD_MS 60000u
 
 typedef struct {
     uint32_t last_active_ms;

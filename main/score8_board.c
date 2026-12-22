@@ -17,6 +17,7 @@
 #include "score8_render.h"
 #include "score8_art.h"
 #include "score8_cn_font.h"
+#include "score_net.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -44,6 +45,11 @@
 #define B_NET    MOSAICO_COLOR565(0x98C0ACu)
 #define B_INK    MOSAICO_COLOR565(0xF0F6FCu)
 
+/* How long before kickoff the cabinet stops being empty and starts announcing
+ * the fixture. Half an hour is the same figure every broadcast graphic uses,
+ * and it is long enough to catch someone walking past the desk. */
+#define SC_PRE_SOON_S 1800
+
 static void r2(mosaico_canvas_t *c, int x, int y, int w, int h, uint16_t col)
 {
     if (w <= 0 || h <= 0) return;
@@ -68,6 +74,65 @@ static void blit44(mosaico_canvas_t *c, const uint16_t *src, int gx, int gy)
             while (x + run < 44 && row[x + run] == col) ++run;
             r2(c, gx + x, gy + y, run, 1, col);
             x += run;
+        }
+    }
+}
+
+/* Declared ahead of crest44 so the fallback glyph can be centred. */
+static int mixed2_width(const char *s, int cells, int asc_sc);
+static int mixed2(mosaico_canvas_t *c, int gx, int gy, const char *s, int cells,
+                  int asc_sc, uint16_t col);
+
+/* The club's own badge, sampled from the 52x52 the network cached down to the
+ * 44 cells this lattice gives it. Earlier this slot blitted a baked Chelsea or
+ * Villa crest, so every match showed the wrong clubs; when nothing has been
+ * downloaded yet the slot falls back to the team's own first character rather
+ * than borrowing someone else's badge. */
+static void crest44(mosaico_canvas_t *c, const char *id, const char *abbr,
+                    const char *name, int gx, int gy)
+{
+    const int N = 44;
+    const uint16_t *src = (id && id[0]) ? sc_crest_get(id) : NULL;
+
+    if (!src) {
+        r2(c, gx, gy, N, N, B_PANEL2);
+        const char *ch = (abbr && abbr[0]) ? abbr : name;
+        if (ch && ch[0]) {
+            char one[8];
+            int len;
+            const unsigned char u = (unsigned char)ch[0];
+            if (u < 0x80) { one[0] = ch[0]; len = 1; }
+            else if (u >= 0xE0) { one[0] = ch[0]; one[1] = ch[1]; one[2] = ch[2]; len = 3; }
+            else { one[0] = ch[0]; one[1] = ch[1]; len = 2; }
+            one[len] = '\0';
+            const int w = mixed2_width(one, 16, 2);
+            mixed2(c, gx + (N - w) / 2, gy + (N - 16) / 2, one, 16, 2, B_INK);
+        }
+        return;
+    }
+
+    for (int cy = 0; cy < N; ++cy) {
+        const int y0 = cy * SC_CREST_PX / N;
+        const int y1 = (cy + 1) * SC_CREST_PX / N;
+        for (int cx = 0; cx < N; ++cx) {
+            const int x0 = cx * SC_CREST_PX / N;
+            const int x1 = (cx + 1) * SC_CREST_PX / N;
+            int r = 0, g = 0, b = 0, k = 0;
+            for (int y = y0; y < y1; ++y) {
+                const uint16_t *row = src + y * SC_CREST_PX;
+                for (int x = x0; x < x1; ++x) {
+                    const uint16_t q = row[x];
+                    r += (q >> 11) & 0x1F;
+                    g += (q >> 5) & 0x3F;
+                    b += q & 0x1F;
+                    ++k;
+                }
+            }
+            if (!k) continue;
+            r /= k; g /= k; b /= k;
+            /* Only the empty page behind the badge is dropped. */
+            if (r + g + b < 4) continue;
+            p2(c, gx + cx, gy + cy, (uint16_t)((r << 11) | (g << 5) | b));
         }
     }
 }
@@ -143,6 +208,32 @@ static const char *a5_rows(char ch)
     case '8': return "01110""10001""10001""01110""10001""10001""01110";
     case '9': return "01110""10001""10001""01111""00001""00010""01100";
     case ':': return "00000""00100""00100""00000""00100""00100""00000";
+    case 'A': return "01110""10001""10001""11111""10001""10001""10001";
+    case 'B': return "11110""10001""10001""11110""10001""10001""11110";
+    case 'C': return "01110""10001""10000""10000""10000""10001""01110";
+    case 'D': return "11110""10001""10001""10001""10001""10001""11110";
+    case 'E': return "11111""10000""10000""11110""10000""10000""11111";
+    case 'F': return "11111""10000""10000""11110""10000""10000""10000";
+    case 'G': return "01110""10001""10000""10111""10001""10001""01111";
+    case 'H': return "10001""10001""10001""11111""10001""10001""10001";
+    case 'I': return "01110""00100""00100""00100""00100""00100""01110";
+    case 'J': return "00111""00010""00010""00010""00010""10010""01100";
+    case 'K': return "10001""10010""10100""11000""10100""10010""10001";
+    case 'L': return "10000""10000""10000""10000""10000""10000""11111";
+    case 'M': return "10001""11011""10101""10101""10001""10001""10001";
+    case 'N': return "10001""11001""10101""10011""10001""10001""10001";
+    case 'O': return "01110""10001""10001""10001""10001""10001""01110";
+    case 'P': return "11110""10001""10001""11110""10000""10000""10000";
+    case 'Q': return "01110""10001""10001""10001""10101""10010""01101";
+    case 'R': return "11110""10001""10001""11110""10100""10010""10001";
+    case 'S': return "01111""10000""10000""01110""00001""00001""11110";
+    case 'T': return "11111""00100""00100""00100""00100""00100""00100";
+    case 'U': return "10001""10001""10001""10001""10001""10001""01110";
+    case 'V': return "10001""10001""10001""10001""10001""01010""00100";
+    case 'W': return "10001""10001""10001""10101""10101""11011""10001";
+    case 'X': return "10001""10001""01010""00100""01010""10001""10001";
+    case 'Y': return "10001""10001""01010""00100""00100""00100""00100";
+    case 'Z': return "11111""00001""00010""00100""01000""10000""11111";
     case '\'': return "00100""00100""00000""00000""00000""00000""00000";
     case '.': return "00000""00000""00000""00000""00000""01100""01100";
     case '-': return "00000""00000""00000""11111""00000""00000""00000";
@@ -413,8 +504,41 @@ static uint16_t event_lamp(ev_t e)
     }
 }
 
-static void event_banner(mosaico_canvas_t *c, const sc_view_t *v, ev_t e)
+/* The five competitions the owner follows, each with its own mark. Index order
+ * matches k_league_tags[] in score_model.c: 英超 西甲 德甲 法甲 欧冠. */
+static const uint16_t *league_crest(uint8_t idx)
 {
+    switch (idx) {
+    case 1: return sc8_crest_laliga;
+    case 2: return sc8_crest_bundes;
+    case 3: return sc8_crest_ligue1;
+    case 4: return sc8_crest_ucl;
+    default: return sc8_crest_pl;
+    }
+}
+
+/* The same five marks at twelve cells: the compact cards have room for a stamp,
+ * not a 44-cell badge, but every page still has to name its competition. */
+static const uint16_t *league_mark(uint8_t idx)
+{
+    switch (idx) {
+    case 1: return sc8_mk_laliga;
+    case 2: return sc8_mk_bundes;
+    case 3: return sc8_mk_ligue1;
+    case 4: return sc8_mk_ucl;
+    default: return sc8_mk_pl;
+    }
+}
+
+void sc8_league_mark(mosaico_canvas_t *c, uint8_t idx, int gx, int gy)
+{
+    const uint16_t *src = league_mark(idx);
+    for (int y = 0; y < 12; ++y) {
+        for (int x = 0; x < 12; ++x) p2(c, gx + x, gy + y, src[y * 12 + x]);
+    }
+}
+
+static void event_banner(mosaico_canvas_t *c, const sc_view_t *v, ev_t e){
     const char *tag = event_tag(e);
     if (!tag) return;
     const uint16_t lamp = event_lamp(e);
@@ -443,15 +567,23 @@ static void event_banner(mosaico_canvas_t *c, const sc_view_t *v, ev_t e)
 
 /* ---- the board ----------------------------------------------------------- */
 
+/* The stand roof: steel ribs, the row of lamps under it. Every page carries it,
+ * so a two-match page reads as the same machine as a one-match page instead of
+ * a pair of boards floating on black. */
+void sc8_roof(mosaico_canvas_t *c)
+{
+    r2(c, 0, 0, BW, 22, B_ROOF);
+    for (int y = 0; y < 22; y += 4) r2(c, 0, y, BW, 2, B_ROOF2);
+    for (int x = 0; x < BW; x += 24) r2(c, x, 0, 2, 22, B_STEEL);
+    for (int x = 16; x < BW - 8; x += 28) r2(c, x, 14, 8, 5, MOSAICO_COLOR565(0xFCF4C8u));
+}
+
 void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m)
 {
     const int BX0 = 8, BX1 = 232, BY0 = 32, BY1 = 192;
 
     /* ---- roof ---- */
-    r2(c, 0, 0, BW, 22, B_ROOF);
-    for (int y = 0; y < 22; y += 4) r2(c, 0, y, BW, 2, B_ROOF2);
-    for (int x = 0; x < BW; x += 24) r2(c, x, 0, 2, 22, B_STEEL);
-    for (int x = 16; x < BW - 8; x += 28) r2(c, x, 14, 8, 5, MOSAICO_COLOR565(0xFCF4C8u));
+    sc8_roof(c);
 
     /* ---- cabinet ---- */
     r2(c, BX0 + 8, BY0 - 10, BX1 - BX0 - 16, 10, B_FRAME2);
@@ -470,42 +602,74 @@ void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m
     /* ---- band 1: crest | score | crest on one centreline ---- */
     const int CS = 44;
     const int TOP1 = 46;
-    const int NAME_Y = TOP1 + CS + 3;
-    const int CENTER = (TOP1 + NAME_Y + 16) / 2;
+    /* Crests occupy 46..90. The name row carries 16-cell hanzi, so it has to
+     * finish above RULE (118) -- it starts at 101. The 60-cell scoreline is
+     * pinned to end exactly on the name row instead of straddling it, which is
+     * what the accepted design does: digits above, club names underneath. */
+    const int NAME_Y = RULE - 14 - 2;
     const int cx_l = PX0 + 8;
     const int cx_r = PX1 - 8 - CS;
 
-    blit44(c, sc8_crest_che, cx_l, TOP1);
-    blit44(c, sc8_crest_avl, cx_r, TOP1);
+    crest44(c, m->home_id, m->home_abbr, m->home_name, cx_l, TOP1);
+    crest44(c, m->away_id, m->away_abbr, m->away_name, cx_r, TOP1);
 
     {
-        const char *hn = m->home_name[0] ? m->home_name : m->home_abbr;
-        const char *an = m->away_name[0] ? m->away_name : m->away_abbr;
-        mixed2_center(c, cx_l + CS / 2, NAME_Y, hn, 16, 2, B_INK);
-        mixed2_center(c, cx_r + CS / 2, NAME_Y, an, 16, 2, B_INK);
+        /* Abbreviations only: the 44-cell badge column cannot carry a full
+         * club name ("皇家马德里" runs past the panel edge). The model keeps a
+         * short form for every club, so prefer it and fall back to the long
+         * name only when the short one is empty. */
+        const char *hn = m->home_abbr[0] ? m->home_abbr : m->home_name;
+        const char *an = m->away_abbr[0] ? m->away_abbr : m->away_name;
+        mixed2_center(c, cx_l + CS / 2, NAME_Y, hn, 14, 2, B_INK);
+        mixed2_center(c, cx_r + CS / 2, NAME_Y, an, 14, 2, B_INK);
+    }
+
+    /* A fixture inside the half hour before kickoff has no scoreline yet, and a
+     * 0:0 would be a lie: the cabinet announces the kickoff instead. */
+    bool soon = false;
+    int sh = 0, sm = 0;
+    if (m->state == SC_STATE_PRE && m->start_epoch > 0 && v->now_epoch > 0) {
+        const int64_t delta = m->start_epoch - v->now_epoch;
+        if (delta > -120 && delta <= SC_PRE_SOON_S) {
+            soon = true;
+            const int64_t local = m->start_epoch + (int64_t)v->tz_offset_sec;
+            sh = (int)((local / 3600) % 24);
+            sm = (int)((local / 60) % 60);
+            if (sh < 0) sh += 24;
+            if (sm < 0) sm += 60;
+            if (sh > 23) sh = 23;
+            if (sm > 59) sm = 59;
+        }
     }
 
     {
-        char sc[16];
-        snprintf(sc, sizeof(sc), "%d:%d", (int)m->home_score, (int)m->away_score);
-        const int gy = CENTER - SC8_GLYPH_H / 2;
         const int mid = (cx_l + CS + cx_r) / 2;
-        /* the only tooling an 8-bit cabinet had: a one-cell drop shadow */
-        {
-            int total = 0;
-            for (const char *p = sc; *p; ++p) {
-                int idx = glyph_index(*p);
-                if (idx >= 0) total += sc8_glyph_w[idx] + 2;
+        if (soon) {
+            char t[16];
+            snprintf(t, sizeof(t), "%02d:%02d", sh, sm);
+            mixed2_center(c, mid, 44, "开赛在即", 16, 2, B_YELLOW);
+            mixed2_center(c, mid, 72, t, 24, 3, B_ORANGE);
+        } else {
+            char sc[16];
+            snprintf(sc, sizeof(sc), "%d:%d", (int)m->home_score, (int)m->away_score);
+            const int gy = NAME_Y - SC8_GLYPH_H;
+            /* the only tooling an 8-bit cabinet had: a one-cell drop shadow */
+            {
+                int total = 0;
+                for (const char *p = sc; *p; ++p) {
+                    int idx = glyph_index(*p);
+                    if (idx >= 0) total += sc8_glyph_w[idx] + 2;
+                }
+                if (total > 0) total -= 2;
+                int x = mid - total / 2;
+                for (const char *p = sc; *p; ++p) {
+                    int idx = glyph_index(*p);
+                    if (idx < 0) continue;
+                    glyph(c, idx, x + 2, gy + 2, 1, MOSAICO_COLOR565(0x381A00u));
+                    x += sc8_glyph_w[idx] + 2;
+                }
+                scoreline(c, mid, gy, sc, 1, B_ORANGE);
             }
-            if (total > 0) total -= 2;
-            int x = mid - total / 2;
-            for (const char *p = sc; *p; ++p) {
-                int idx = glyph_index(*p);
-                if (idx < 0) continue;
-                glyph(c, idx, x + 2, gy + 2, 1, MOSAICO_COLOR565(0x381A00u));
-                x += sc8_glyph_w[idx] + 2;
-            }
-            scoreline(c, mid, gy, sc, 1, B_ORANGE);
         }
     }
 
@@ -521,13 +685,15 @@ void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m
         if (mm < 0) mm += 60;
     }
     clock_face(c, PX0 + 26, 154, 24, hh, mm);
-    blit44(c, sc8_crest_pl, 74, 132);
+    blit44(c, league_crest(m->league_idx), 74, 132);
 
-    {
+    if (!soon) {
         char mnt[8];
         if (m->minute >= 0) snprintf(mnt, sizeof(mnt), "%d'", (int)m->minute);
         else snprintf(mnt, sizeof(mnt), "--'");
-        const char *half = (m->minute >= 0 && m->minute <= 45) ? "上半场" : "下半场";
+        const char *half = (m->minute >= 0 && m->minute <= 45) ? "上半场"
+                         : (m->minute >= 0) ? "下半场"
+                         : (m->state == SC_STATE_PRE) ? "未开赛" : "完场";
 
         /* minute and half sit on one baseline: the small dot matrix is 21 cells
          * tall, the 12-cell hanzi rides its last 12, so both end at 158. The
@@ -539,7 +705,11 @@ void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m
 
         a5_text_left(c, x0, 146, mnt, 2, B_YELLOW);
         mixed2(c, x0 + mw + 2, 146, half, 12, 2, B_INK);
-        mixed2_center(c, 174, 164, "英超 · 第18轮", 10, 2, B_DIM);
+        mixed2_center(c, 174, 164, m->league_tag, 10, 2, B_DIM);
+    } else {
+        /* The kickoff time is already the headline; the lower band keeps only
+         * the competition, so the two never say the same thing twice. */
+        mixed2_center(c, 174, 158, m->league_tag, 10, 2, B_DIM);
     }
 
     /* ---- stand ---- */
@@ -568,133 +738,71 @@ void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m
         for (int x = gx + 4; x < gx + gw - 4; x += 3) r2(c, x, ST_BOT + 8, 1, BH - ST_BOT - 8, B_NET);
     }
 
-    event_banner(c, v, event_of(v, m));
+    /* Before kickoff the panel already says "开赛在即" and the time; a second
+     * KICK OFF strip would only repeat it and eat the roof. */
+    if (!soon) event_banner(c, v, event_of(v, m));
 }
 
-/* ---- saver ---------------------------------------------------------------
- *
- * The screensaver is the same cabinet, switched off. Nothing is invented: the
- * roof, the truss, the stand and the strip of turf stay exactly where the match
- * face puts them, because a stand that changes shape when the screen dims is
- * not a screen that went to sleep, it is a different product.
- *
- * Three things change, and only three:
- *   1. the panel drops to night colours and the only lit content is the two
- *      crests and a 0:0 in ember orange, no text at all;
- *   2. the roof lamps breathe on a six-second cycle instead of staying lit, so
- *      a face that hangs for hours still looks alive;
- *   3. the lit panel content drifts one cell every ninety seconds, which is the
- *      whole burn-in story: the frame never moves, so nothing smears, but no
- *      single pixel of orange is asked to hold the same job all night.
- */
-void sc8_board_saver(mosaico_canvas_t *c, const sc_view_t *v)
+/* Same roof, same truss, same stand, same turf as the match face: the cabinet
+ * does not change shape when there is nothing to report. Only the panel text
+ * changes, because "no match" and "kickoff at 20:30" are still things the room
+ * wants to read from across the desk. */
+void sc8_board_plain(mosaico_canvas_t *c, const sc_view_t *v,
+                     const sc_match_t *m, const char *head, const char *sub)
 {
-    /* same geometry constants the match face uses, restated here so the saver
-     * is self-contained */
     const int BX0 = 8, BX1 = 232, BY0 = 32, BY1 = 192;
     const int PX0 = BX0 + 8, PX1 = BX1 - 8;
-    const uint16_t SP_FRAME  = MOSAICO_COLOR565(0x3A4048u);
-    const uint16_t SP_FRAME2 = MOSAICO_COLOR565(0x242A32u);
-    const uint16_t SP_PANEL  = MOSAICO_COLOR565(0x060C18u);
-    const uint16_t SP_PANEL2 = MOSAICO_COLOR565(0x0A1220u);
-    const uint16_t SP_ORANGE = MOSAICO_COLOR565(0x6A4210u);
-    const uint16_t SP_INK    = MOSAICO_COLOR565(0x2A3442u);
+    const int RULE = 118;
+    const int CS = 44;
 
-    /* ---- roof: same truss, lamps on a slow breath ---- */
     r2(c, 0, 0, BW, 22, B_ROOF);
-    for (int y = 2; y < 22; y += 4) r2(c, 0, y, BW, 1, B_ROOF2);
-    for (int x = 0; x < BW; x += 24) r2(c, x, 0, 1, 22, B_STEEL);
-    {
-        const bool on = ((v->now_ms / 1500u) & 1u) == 0;
-        for (int x = 14; x < BW; x += 28) {
-            r2(c, x, 6, 3, 2, on ? B_WHITE : MOSAICO_COLOR565(0x2A3038u));
-        }
+    for (int y = 0; y < 22; y += 4) r2(c, 0, y, BW, 2, B_ROOF2);
+    for (int x = 0; x < BW; x += 24) r2(c, x, 0, 2, 22, B_STEEL);
+    for (int x = 16; x < BW - 8; x += 28) r2(c, x, 14, 8, 5, MOSAICO_COLOR565(0xFCF4C8u));
+
+    r2(c, BX0 + 8, BY0 - 10, BX1 - BX0 - 16, 10, B_FRAME2);
+    r2(c, BX0, BY0 - 4, BX1 - BX0, 4, B_FRAME2);
+    r2(c, BX0, BY0, BX1 - BX0, BY1 - BY0, B_FRAME);
+    r2(c, BX0 + 4, BY0 + 4, BX1 - BX0 - 8, BY1 - BY0 - 8, B_FRAME2);
+    r2(c, BX0 + 6, BY0 + 6, BX1 - BX0 - 12, BY1 - BY0 - 12, B_PANEL);
+
+    if (m) {
+        crest44(c, m->home_id, m->home_abbr, m->home_name, PX0 + 8, 46);
+        crest44(c, m->away_id, m->away_abbr, m->away_name, PX1 - 8 - CS, 46);
+        const char *hn = m->home_abbr[0] ? m->home_abbr : m->home_name;
+        const char *an = m->away_abbr[0] ? m->away_abbr : m->away_name;
+        mixed2_center(c, PX0 + 8 + CS / 2, RULE - 16, hn, 14, 2, B_INK);
+        mixed2_center(c, PX1 - 8 - CS + CS / 2, RULE - 16, an, 14, 2, B_INK);
     }
 
-    /* ---- cabinet ---- */
-    r2(c, BX0 + 8, BY0 - 10, 208, 10, SP_FRAME2);
-    r2(c, BX0, BY0 - 4, 224, 4, SP_FRAME2);
-    r2(c, BX0, BY0, BX1 - BX0, BY1 - BY0, SP_FRAME);
-    r2(c, BX0 + 3, BY0 + 3, BX1 - BX0 - 6, BY1 - BY0 - 6, SP_FRAME2);
-    r2(c, PX0, BY0 + 6, PX1 - PX0, BY1 - BY0 - 12, SP_PANEL);
-    r2(c, PX0, 117, PX1 - PX0, 2, SP_PANEL2);
+    r2(c, PX0, RULE, PX1 - PX0, 2, B_PANEL2);
 
-    /* ---- panel: crests and 0:0, one cell of drift every ninety seconds ---- */
-    {
-        const int d = (int)((v->now_ms / 90000u) & 1u) ? 1 : 0;
-        const int CS = 44;
-        const int TOP1 = 46 + d;
-        const int cx_l = PX0 + 8 + d;
-        const int cx_r = PX1 - 8 - CS - d;
+    mixed2_center(c, 120, 56, head, 20, 3, B_YELLOW);
 
-        blit44(c, sc8_crest_che, cx_l, TOP1);
-        blit44(c, sc8_crest_avl, cx_r, TOP1);
-
-        /* the crests are RGB565 at full strength; drop them to two thirds so
-         * the panel reads as unlit without turning the badges to mush */
-        mosaico_gfx_dim_rect(c, cx_l * B2, TOP1 * B2, CS * B2, CS * B2, 96);
-        mosaico_gfx_dim_rect(c, cx_r * B2, TOP1 * B2, CS * B2, CS * B2, 96);
-
-        const int mid = (cx_l + CS + cx_r) / 2;
-        /* Half size: a saver may not carry the figure that the match face uses
-         * to shout, and at 60 cells the 0:0 would dwarf the crests and spill
-         * over the rule line. Thirty cells keeps the same outline, quieter. */
-        const int gy = TOP1 + (CS - SC8_GLYPH_H / 2) / 2;
-        scoreline(c, mid, gy, "0:0", 2, SP_ORANGE);
+    /* The lower band keeps the wall clock the match face shows: the cabinet is
+     * the same piece of furniture, it is only the scoreboard that is empty. */
+    int hh = 0, mm = 0;
+    if (v->now_epoch > 0) {
+        const int64_t local = v->now_epoch + (int64_t)v->tz_offset_sec;
+        hh = (int)((local / 3600) % 24);
+        mm = (int)((local / 60) % 60);
+        if (hh < 0) hh += 24;
+        if (mm < 0) mm += 60;
     }
+    clock_face(c, PX0 + 26, 154, 24, hh, mm);
+    if (sub) mixed2_center(c, 174, 146, sub, 14, 2, B_INK);
 
-    /* The lower band carries a clock, not empty panel. A saver that leaves half
-     * its glass dark is a broken screen to anyone glancing at it, and the real
-     * time is the one thing worth reading off a cabinet that has nothing to
-     * report. Drawn in saver colours rather than dimmed afterwards: a dim pass
-     * over the clock would darken the panel under it too and leave a visible
-     * disc, which is exactly the artefact the drift is meant to avoid. */
-    {
-        int hh = 0, mm = 0;
-        if (v->now_epoch > 0) {
-            const int64_t local = v->now_epoch + (int64_t)v->tz_offset_sec;
-            hh = (int)((local / 3600) % 24);
-            mm = (int)((local / 60) % 60);
-            if (hh < 0) hh += 24;
-            if (mm < 0) mm += 60;
-        }
-        const int cx = (PX0 + PX1) / 2, cy = 152, r = 34;
-        for (int a = 0; a < 360; ++a) {
-            const float rad = (float)a * 3.14159265f / 180.0f;
-            const int x = cx + (int)lroundf((float)r * sinf(rad));
-            const int y = cy - (int)lroundf((float)r * cosf(rad));
-            p2(c, x, y, SP_INK);
-            p2(c, x, y - 1, SP_INK);
-        }
-        for (int k = 0; k < 12; ++k) {
-            const float rad = (float)k * 3.14159265f / 6.0f;
-            p2(c, cx + (int)lroundf((float)(r - 5) * sinf(rad)),
-               cy - (int)lroundf((float)(r - 5) * cosf(rad)), SP_ORANGE);
-        }
-        {
-            const float mdeg = (float)mm * 6.0f * 3.14159265f / 180.0f;
-            const float hdeg = ((float)(hh % 12) * 30.0f + (float)mm * 0.5f) * 3.14159265f / 180.0f;
-            for (int i = 1; i <= r * 80 / 100; ++i) {
-                p2(c, cx + (int)lroundf((float)i * sinf(mdeg)),
-                   cy - (int)lroundf((float)i * cosf(mdeg)), SP_ORANGE);
-            }
-            for (int i = 1; i <= r * 50 / 100; ++i) {
-                p2(c, cx + (int)lroundf((float)i * sinf(hdeg)),
-                   cy - (int)lroundf((float)i * cosf(hdeg)), SP_INK);
-            }
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) p2(c, cx + dx, cy + dy, SP_INK);
-            }
-        }
-    }
-
-    /* ---- stand and turf: same bands, everything pulled down ---- */
     const int ST_TOP = BY1 + 2, ST_BOT = 208;
-    r2(c, 0, ST_TOP, BW, ST_BOT - ST_TOP, MOSAICO_COLOR565(0x101418u));
+    r2(c, 0, ST_TOP, BW, ST_BOT - ST_TOP, B_STAND);
     for (int y = ST_TOP + 2; y < ST_BOT - 2; y += 4) {
-        r2(c, 0, y, BW, 1, MOSAICO_COLOR565(0x1C2228u));
+        r2(c, 0, y, BW, 1, B_SEAT);
+        for (int x = 0; x < BW; x += 3) {
+            const uint32_t h = (uint32_t)(x * 73 + y * 137) & 7u;
+            if (h < 2) p2(c, x, y + 2, MOSAICO_COLOR565(0x6A7280u));
+            else if (h == 3) p2(c, x, y + 2, MOSAICO_COLOR565(0x7A5A48u));
+        }
     }
-    r2(c, 0, ST_BOT, BW, BH - ST_BOT, MOSAICO_COLOR565(0x0E3018u));
-    for (int y = ST_BOT; y < BH; y += 8) r2(c, 0, y, BW, 4, MOSAICO_COLOR565(0x0A2412u));
-    r2(c, 0, ST_BOT + 20, BW, 2, SP_INK);
+    r2(c, 0, ST_BOT, BW, BH - ST_BOT, B_TURF);
+    for (int y = ST_BOT; y < BH; y += 8) r2(c, 0, y, BW, 4, B_TURF2);
+    r2(c, 0, ST_BOT + 20, BW, 2, B_INK);
 }

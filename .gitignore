@@ -9,3 +9,7 @@ Environment
 __pycache__/
 *.py[cod]
 .DS_Store
+*.log
+*.bak-*
+dist.zip
+ideas/assets/font-full.ttc

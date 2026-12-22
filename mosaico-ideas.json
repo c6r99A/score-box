@@ -4,7 +4,15 @@
     "title": "比分盒 · 8-bit 足球比分",
     "content_type": "software",
     "category_id": 30,
-    "tags": ["足球", "比分", "8-bit", "复古游戏", "实时数据", "桌面摆件", "ESP32"],
+    "tags": [
+      "足球",
+      "比分",
+      "8-bit",
+      "复古游戏",
+      "实时数据",
+      "桌面摆件",
+      "ESP32"
+    ],
     "external_links": [
       {
         "label": "源码 · GitHub",
@@ -13,7 +21,7 @@
       }
     ]
   },
-  "firmware": "ideas/fw/score-box-1.1.1.irisfw",
+  "firmware": "ideas/fw/score-box-1.1.4.irisfw",
   "website": {
     "readme": "ideas/readme.md",
     "covers": [

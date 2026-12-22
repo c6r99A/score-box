@@ -45,9 +45,12 @@ static void test_parse_live(void)
 
     assert(strcmp(out[0].id, "401882763") == 0);
     assert(strcmp(out[0].league_tag, "西甲") == 0);
-    assert(strcmp(out[0].home_abbr, "DEP") == 0);
+    /* Chinese abbreviations replaced the ESPN three-letter codes, and teams
+     * outside the eight tracked clubs resolve through k_zh rather than k_teams,
+     * so abbr and name are the same string here. */
+    assert(strcmp(out[0].home_abbr, "拉科") == 0);
     assert(strcmp(out[0].away_abbr, "皇马") == 0);
-    assert(strcmp(out[0].home_name, "Deportivo") == 0);
+    assert(strcmp(out[0].home_name, "拉科") == 0);
     assert(strcmp(out[0].away_name, "皇家马德里") == 0);
     assert(strcmp(out[0].away_id, "86") == 0);
     assert(out[0].home_score == 1 && out[0].away_score == 2);
@@ -148,27 +151,44 @@ static void test_guard(void)
     assert(sc_guard_update(&g, 0u) == SC_GUARD_NORMAL);
     assert(g.dx == 0 && g.dy == 0);
 
-    /* The composition must move: after one shift period the offset changes. */
+    /* While someone is watching, the card holds still. */
     (void)sc_guard_update(&g, 1000u);
-    const int16_t dx1 = g.dx, dy1 = g.dy;
-    (void)sc_guard_update(&g, 2000u);
-    assert(g.dx != dx1 || g.dy != dy1);
+    assert(g.dx == 0 && g.dy == 0);
 
     assert(sc_guard_update(&g, SC_GUARD_DIM_AFTER_MS + 1u) == SC_GUARD_DIM);
     assert(sc_guard_dim_alpha(SC_GUARD_DIM) > 0);
     assert(sc_guard_update(&g, SC_GUARD_SAVER_AFTER_MS + 1u) == SC_GUARD_SAVER);
     assert(sc_guard_update(&g, SC_GUARD_DEEP_AFTER_MS + 1u) == SC_GUARD_DEEP);
 
-    /* Drift stays inside the documented radius for every mode. */
+    /* Drift stays inside the amplitude the orbit was designed for: the picture
+     * may leave the panel edge and wrap, so the cap is the walk radius. */
     for (uint32_t t = 0; t < 300000u; t += 500u) {
         (void)sc_guard_update(&g, t);
-        assert(g.dx >= -14 && g.dx <= 14);
-        assert(g.dy >= -14 && g.dy <= 14);
+        assert(g.dx >= -180 && g.dx <= 180);
+        assert(g.dy >= -180 && g.dy <= 180);
     }
 
     sc_guard_touch(&g, 300001u);
     assert(g.mode == SC_GUARD_NORMAL);
     assert(g.dx == 0 && g.dy == 0);
+
+    /* The saver has to actually walk. A dimmer picture that never moves is not
+     * a screen saver: on an AMOLED it burns in exactly as fast as a bright one.
+     * Same mode, later clock, different offset. */
+    {
+        sc_guard_t s;
+        sc_guard_init(&s, 0);
+        bool have = false, moved = false;
+        int16_t fx = 0, fy = 0;
+        for (uint32_t t = SC_GUARD_SAVER_AFTER_MS + 1000u; t < SC_GUARD_DEEP_AFTER_MS;
+             t += 2000u) {
+            if (sc_guard_update(&s, t) != SC_GUARD_SAVER) continue;
+            if (!have) { fx = s.dx; fy = s.dy; have = true; }
+            else if (s.dx != fx || s.dy != fy) { moved = true; }
+        }
+        assert(have);
+        assert(moved);
+    }
 
     /* The wash fires once per period. */
     sc_guard_t w;

@@ -268,41 +268,53 @@ uint32_t sc_league_poll_interval_ms(const sc_board_t *b, uint8_t league_idx)
 
 /* ---- burn-in guard ---------------------------------------------------- */
 
-/* A closed loop of whole-pixel offsets. The first entry is dead centre, so the
- * composition always starts from the designed position and then walks. */
-static const int8_t k_shift[16][2] = {
-    { 0,  0}, { 1,  0}, { 2, -1}, { 3,  0},
-    { 2,  1}, { 1,  2}, { 0,  3}, {-1,  2},
-    {-2,  1}, {-3,  0}, {-2, -1}, {-1, -2},
-    { 0, -3}, { 1, -2}, { 2, -1}, { 3,  0},
-};
-
 static int16_t shift_amp(uint8_t mode)
 {
     switch (mode) {
-        case SC_GUARD_DIM: return 6;
-        case SC_GUARD_SAVER: return 10;
-        case SC_GUARD_DEEP: return 14;
-        default: return 3;
+        /* Pixels. The picture has to travel far enough to actually vacate a
+         * region, so the walk is a large fraction of the panel, not a wobble
+         * around the origin. */
+        /* Pixels. The night face is stamped without a wrap, so its amplitude is
+         * capped by the widest composition it has to carry: two 14-cell badges
+         * 70 cells apart span 336 px, leaving (480-336)/2 = 72 px of travel on
+         * each axis. Still 12x the wobble the owner rejected, and the whole
+         * block now crosses 144 px of panel instead of smearing its edge. */
+        case SC_GUARD_DIM: return 90;
+        case SC_GUARD_SAVER: return 72;
+        case SC_GUARD_DEEP: return 180;
+        default: return 4;
     }
 }
+
+/* One sine period sampled 32 ways, scaled to +/-127. A table beats pulling in
+ * libm on the panel side. */
+static const int8_t k_orbit[32] = {
+      0,  24,  49,  71,  90, 105, 117, 125,
+    127, 125, 117, 105,  90,  71,  49,  24,
+      0, -24, -49, -71, -90,-105,-117,-125,
+   -127,-125,-117,-105, -90, -71, -49, -24,
+};
 
 uint32_t sc_guard_shift_period_ms(uint8_t mode)
 {
     switch (mode) {
-        case SC_GUARD_DIM: return 1500u;
-        case SC_GUARD_SAVER: return 2000u;
-        case SC_GUARD_DEEP: return 3000u;
+        case SC_GUARD_DIM: return 20000u;
+        case SC_GUARD_SAVER: return 30000u;
+        case SC_GUARD_DEEP: return 45000u;
         default: return 1000u;
     }
 }
 
 uint8_t sc_guard_dim_alpha(uint8_t mode)
 {
+    /* The screen saver is the match board itself, one notch darker -- not a
+     * different picture. Anything past ~30 % stops reading as "the same board
+     * at night" and starts reading as "the panel turned off", so the two idle
+     * steps stay shallow and only DEEP really goes dark. */
     switch (mode) {
-        case SC_GUARD_DIM: return 96u;
-        case SC_GUARD_SAVER: return 120u;
-        case SC_GUARD_DEEP: return 216u;
+        case SC_GUARD_DIM: return 48u;
+        case SC_GUARD_SAVER: return 72u;
+        case SC_GUARD_DEEP: return 200u;
         default: return 0u;
     }
 }
@@ -353,8 +365,11 @@ uint8_t sc_guard_update(sc_guard_t *g, uint32_t now_ms)
     else if (idle >= SC_GUARD_DIM_AFTER_MS) mode = SC_GUARD_DIM;
     else mode = SC_GUARD_NORMAL;
 
-    /* A live match keeps the full score card: only the dim step is allowed. */
-    if (g->busy && mode > SC_GUARD_DIM) mode = SC_GUARD_DIM;
+    /* A live match keeps the score card: it may dim and it may fall back to
+     * the low-brightness saver face, which still carries the score, the
+     * minute and the half. Only the all-but-blank deep sleep is held back,
+     * because that one drops the match entirely. */
+    if (g->busy && mode > SC_GUARD_SAVER) mode = SC_GUARD_SAVER;
 
     /* A goal outranks the idle ladder: the panel comes all the way back on. */
     if (g->hold_until_ms && (int32_t)(now_ms - g->hold_until_ms) < 0) {
@@ -370,15 +385,25 @@ uint8_t sc_guard_update(sc_guard_t *g, uint32_t now_ms)
         return g->mode;
     }
 
-    const uint32_t period = sc_guard_shift_period_ms(mode);
-    if (now_ms - g->last_shift_ms >= period) {
-        g->last_shift_ms = now_ms;
-        const uint32_t step = (now_ms - g->enter_ms) / period;
-        const int16_t amp = shift_amp(mode);
-        const int8_t *pt = k_shift[step % 16u];
-        g->dx = (int16_t)((int)pt[0] * amp / 3);
-        g->dy = (int16_t)((int)pt[1] * amp / 3);
+    /* While someone is watching, the board holds still: a drifting score card
+     * under a glance reads as a faulty panel, not as a screen saver. The orbit
+     * only starts once the panel has gone idle. */
+    if (mode == SC_GUARD_NORMAL) {
+        g->dx = 0;
+        g->dy = 0;
+        return g->mode;
     }
+
+    /* Orbit, not rock. Two incommensurate rates (233 s and 307 s) trace a
+     * Lissajous band wide enough that the picture visits every corner of the
+     * panel over a few minutes and no region stays lit. Recomputed every
+     * frame, so the motion is continuous and reads as drifting, not stepping. */
+    const int16_t amp = shift_amp(mode);
+    const uint32_t sec = now_ms / 1000u;
+    const uint32_t ix = (sec * 32u) / 233u;
+    const uint32_t iy = (sec * 32u) / 307u;
+    g->dx = (int16_t)((int32_t)k_orbit[ix % 32u] * amp / 127);
+    g->dy = (int16_t)((int32_t)k_orbit[(iy + 8u) % 32u] * amp / 127);
     return g->mode;
 }
 

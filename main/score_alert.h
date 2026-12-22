@@ -10,7 +10,11 @@ extern "C" {
 
 bool sc_alert_init(void);
 void sc_alert_deinit(void);
-/* Safe to call from any task; never blocks the caller. */
+/* Safe to call from any task; never blocks the caller.
+ * kind is an sc_ev_t from score_model.h: a goal, a red card and a missed
+ * penalty must not sound alike. */
+void sc_alert_event(int kind);
+/* Shorthand for sc_alert_event(SC_EV_GOAL). */
 void sc_alert_goal(void);
 int sc_alert_count(void);
 

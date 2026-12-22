@@ -591,10 +591,10 @@ static void drain_goals(uint32_t now_ms)
                 break;
             }
         }
-        sc_led_goal(side, now_ms);
+        sc_led_event(side, s_goal_kind, now_ms);
         sc_led_set_scores((int)g.home_score, (int)g.away_score);
 
-        sc_alert_goal();
+        sc_alert_event(s_goal_kind);
     }
 }
 

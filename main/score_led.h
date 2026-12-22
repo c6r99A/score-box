@@ -27,6 +27,11 @@ void sc_led_set_scores(int home, int away);
 /* Start the chase. side 0 = home colour, 1 = away colour. */
 void sc_led_goal(int side, uint32_t now_ms);
 
+/* Run the pattern for a specific event (an sc_ev_t). A goal chases in the
+ * scorer's colour, a red card flashes the whole bar red twice, a missed
+ * penalty gives one dim white flash. */
+void sc_led_event(int side, int kind, uint32_t now_ms);
+
 /* Called once per rendered frame; drives the chase and rate-limits the strip. */
 void sc_led_tick(uint32_t now_ms);
 

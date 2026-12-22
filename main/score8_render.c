@@ -21,9 +21,15 @@
  * and the deep face is a single dark cell drifting across black.
  */
 #include "score8_render.h"
+#include <stdlib.h>
+#include <string.h>
+#ifndef SC_LED_HOST
+#include "esp_heap_caps.h"
+#endif
 /* the pitch is drawn, not blitted: see prop_match_pitch */
 #include "score8_cn_font.h"
 
+#include "crest_embedded.h"
 #include "score_font.h"
 #include "score_net.h"
 
@@ -96,7 +102,7 @@ static const char *const G5[128] = {
     [':']  = "00000" "00100" "00100" "00000" "00100" "00100" "00000",
     ['\''] = "00100" "00100" "00000" "00000" "00000" "00000" "00000",
     ['/']  = "00001" "00010" "00010" "00100" "01000" "01000" "10000",
-    ['0']  = "01110" "10001" "10011" "10101" "11001" "10001" "01110",
+    ['0']  = "01110" "10001" "10001" "10001" "10001" "10001" "01110",
     ['1']  = "00100" "01100" "00100" "00100" "00100" "00100" "01110",
     ['2']  = "01110" "10001" "00001" "00110" "01000" "10000" "11111",
     ['3']  = "11111" "00010" "00100" "00010" "00001" "10001" "01110",
@@ -305,11 +311,28 @@ static void crest8(mosaico_canvas_t *c, const char *id, const char *abbr,
                    int gx, int gy, int n)
 {
     const uint16_t *src = (id && id[0]) ? sc_crest_get(id) : NULL;
+    /* sc_crest_get() consults the flash copies too, but on a device whose
+     * crest partition was never flashed it returns NULL and the compact board
+     * fell back to a single hanzi in a box -- the owner saw six boxes where
+     * six crests belonged. Ask the eight embedded badges directly before
+     * giving up, so the followed clubs are drawn on the very first frame. */
+    if (!src && id && id[0]) src = sc_crest_builtin_lookup(id);
     if (!src) {
         box_at(c, gx, gy, n, n, 1, C8_DARK);
-        if (abbr && (unsigned char)abbr[0] < 0x80 && abbr[0]) {
-            char lc[2] = { abbr[0], '\0' };
-            g5_text(c, gx + (n - 6) / 2, gy + n / 2 - 3, lc, 1, C8_DIM);
+        /* Before any badge has been downloaded the slot has to say which club
+         * it stands for; the old code only had an ASCII path, so every Chinese
+         * abbreviation drew an empty box. */
+        if (abbr && abbr[0]) {
+            char one[8];
+            int len;
+            const unsigned char u = (unsigned char)abbr[0];
+            if (u < 0x80) { one[0] = abbr[0]; len = 1; }
+            else if (u >= 0xE0) { one[0] = abbr[0]; one[1] = abbr[1]; one[2] = abbr[2]; len = 3; }
+            else { one[0] = abbr[0]; one[1] = abbr[1]; len = 2; }
+            one[len] = '\0';
+            const int sc = (n > 10) ? n - 4 : n;
+            mixed_center(c, gx + n / 2, gy + (n - sc) / 2, one, sc,
+                         MOSAICO_COLOR565(0x8A94A6u));
         }
         return;
     }
@@ -442,25 +465,6 @@ static void prop_keeper(mosaico_canvas_t *c, int gx, int gy)
 
 static int pong_pos(uint32_t t, int span, int phase);
 
-static const int CIR16[16][2] = {
-    { 16, 0 }, { 15, 6 }, { 11, 11 }, { 6, 15 },
-    { 0, 16 }, { -6, 15 }, { -11, 11 }, { -15, 6 },
-    { -16, 0 }, { -15, -6 }, { -11, -11 }, { -6, -15 },
-    { 0, -16 }, { 6, -15 }, { 11, -11 }, { 15, -6 },
-};
-
-static void ring8(mosaico_canvas_t *c, int cx, int cy, int r, uint16_t col)
-{
-    for (int i = 0; i < 16; ++i) {
-        const int j = (i + 1) & 15;
-        const int x0 = cx + CIR16[i][0] * r / 16;
-        const int y0 = cy + CIR16[i][1] * r / 16;
-        const int x1 = cx + CIR16[j][0] * r / 16;
-        const int y1 = cy + CIR16[j][1] * r / 16;
-        cell_at(c, x0, y0, col);
-        cell_at(c, (x0 + x1) / 2, (y0 + y1) / 2, col);
-    }
-}
 
 /* The glass is round, so every large fill has to follow the circle or its
  * corners get clipped into something that looks like a bug. */
@@ -489,313 +493,6 @@ static void round_fill(mosaico_canvas_t *c, int y0, int y1, uint16_t col)
     }
 }
 
-static void round_rows(mosaico_canvas_t *c, int y0, int y1, int band,
-                       uint16_t a, uint16_t b)
-{
-    for (int y = y0; y <= y1; ++y) {
-        const int hw = circle_half(y);
-        if (hw > 1) {
-            cells_at(c, 60 - hw, y, hw * 2, 1,
-                     (((y - y0) / band) & 1) ? b : a);
-        }
-    }
-}
-
-/* A stand of spectators behind the goal: three greys of heads, two rows deep,
- * re-seeded every few seconds so the crowd is never a still image. */
-static void prop_stand(mosaico_canvas_t *c, const sc_view_t *v, int y0)
-{
-    round_fill(c, y0, y0 + 7, C8_PANEL);
-
-    const uint32_t seed = v->now_ms / 2500u;
-    for (int x = 4; x < 116; x += 3) {
-        const int hw = circle_half(y0 + 3) - 3;
-        if (x < 60 - hw || x > 60 + hw) continue;
-        for (int k = 0; k < 2; ++k) {
-            const uint32_t h = (uint32_t)(x * 7 + k * 31) + seed * 13u;
-            const uint16_t ink = (h % 3u == 0) ? C8_LINE
-                               : (h % 3u == 1) ? C8_DIM : C8_DARK;
-            cells_at(c, x + (int)(h % 2u), y0 + 2 + k * 2, 2, 1, ink);
-        }
-    }
-}
-
-/* A goal mouth seen from the side of the pitch: thick white frame, a dark green
- * mouth, two strands of net. Earlier passes tiled it with a fine mesh, which
- * read as a window frame; a goal needs empty air inside it. */
-/* The trick used by every playable sprite football: you do not model the net
- * as a solid. You stand a lit net face on the goal line and run two short white
- * diagonals from its corners back to the line. Those two lines are the whole
- * illusion of depth -- with them the goal is a box on the grass, without them
- * it is a picture of a window stuck on the turf. */
-static void px_line(mosaico_canvas_t *c, int x0, int y0, int x1, int y1,
-                    uint16_t col)
-{
-    const int dx = x1 - x0, dy = y1 - y0;
-    int n = (dx < 0 ? -dx : dx);
-    if ((dy < 0 ? -dy : dy) > n) n = (dy < 0 ? -dy : dy);
-    if (n == 0) {
-        cell_at(c, x0, y0, col);
-        return;
-    }
-    for (int i = 0; i <= n; ++i) {
-        cell_at(c, x0 + (dx * i) / n, y0 + (dy * i) / n, col);
-    }
-}
-
-/* One goal, built like the arcade cabinets did: a lit net face stood on the
- * goal line, the dark side wall of the box showing behind it, and two white
- * rails raking back from the frame to the line. Fine mesh: two cells. */
-/* The goal, drawn the way the arcade draws it: one tall box standing on the
- * goal line, mouth facing the middle, the dark inside of the box showing
- * behind the frame, a white crossbar through the middle, and fine white mesh
- * over the lit green. Tall and narrow -- twice as tall as it is wide. */
-/* The goal exactly as the reference builds it: not one frame but two net
- * panels stacked with a narrow seam, white frame round each, fine white mesh
- * over lit green inside, and a dark side wall on the mouth side so the box has
- * thickness. The whole thing stands on the goal line, mouth to the middle. */
-/* The reference goal, measured off the screenshot: each panel is a
- * parallelogram, not a rectangle. Its far edge sits a couple of cells higher
- * than the near edge, and both the vertical and horizontal mesh lines run along
- * that slant, so the net reads as a box seen from above-left. Frame is 2 cells.
- * slant is how far the far edge is lifted (negative lifts up-right). */
-/* Measured off the reference at 4 px per cell: frame 1 cell (the shot has
- * 4 px), mesh pitch 2 cells (8 px), panel 14 cells tall, and the far edge
- * lifted 3 cells so the net runs as a parallelogram. */
-/* Measured off the reference by slicing the goal area on a 4 px grid: it is
- * not two aligned panels. The far (upper) panel starts 5 cells off the goal
- * line, the near (lower) panel only 1 cell, so the box is skewed toward the
- * touchline as it comes at you. Frame 1 cell, mesh pitch 2 cells. */
-/* At 4 px per cell the reference net cannot be drawn as a mesh - a mesh here
- * becomes a white grid and reads as a window. Downsampled to our own density
- * the reference goal is a pale slab with a white frame, a seam across the
- * middle, a horizontal weave, and the near panel shifted toward the touchline.
- * That is what this draws: 13 cells wide, 33 tall, standing 7 cells inside the
- * goal line so the grass shows behind it. */
-
-/* One box, not two panels. Measured off the reference against the pitch:
- * 19% of pitch width, 48% of pitch height, standing 8 cells inside the goal
- * line, near panel one cell closer to the touchline than the far one, whole
- * box tipped one cell. Outline runs the full height with a single fold across
- * the middle; inside is pale net green with a white weave on a 3 cell pitch. */
-/* Measured off the reference against the pitch: goal 14 cells wide, 34 cells
- * tall (1:2.39, the reference is 90:215 over 720x450), standing 8 cells inside
- * the goal line so grass shows behind it, near panel one cell nearer the
- * touchline, whole box tipped one cell. One outline runs the full height with a
- * single fold across the middle; net is pale green with a white weave, 2 cell
- * pitch. */
-
-/* Traced from the reference at our own density. The reference goal downsamples
- * to a white frame around a pale green slab with faint weave - the mesh itself
- * cannot survive 4 px cells, so drawing mesh lines is what made it read as a
- * window. This draws the slab: pale green field, one lighter weave row every
- * four, white frame running the full height, one fold across the middle, near
- * panel flush with the line. 15 cells wide, 35 tall. */
-
-/* The 8-bit way: the goal is a chunk of bitmap, not something the code builds.
- * goal_blit.h holds the reference screenshot's goal cropped, scaled to its real
- * size on this panel and quantised to RGB565 - every pixel came from the image.
- * All this does is blit it, one run of equal pixels at a time. */
-/* ---------- the goal ----------
- * Drawn, not pasted. Each goal is a box: the net is pushed back over the byline
- * and the mouth is pulled toward it a shade wider, a waist bar joins the two, the
- * thickness steps out on the out-of-play side, and a kick plate runs along the
- * bottom. Frame four device pixels, mesh lines one, mesh pitch eight - the
- * density the reference net has once it is scaled down to this glass. */
-
-static uint16_t grass_px(int py, int gy0)
-{
-    return ((((py >> 2) - gy0) / 6) & 1) ? C8_FIELD2 : C8_FIELD;
-}
-static void net_face(mosaico_canvas_t *c, int fx, int fy, int fw, int fh)
-{
-    /* Cord strung in a hollow frame. The squares stay open so the grass shows
-     * through - that is what separates a goal net from a white panel. */
-    const int M = 7, T = 6;
-
-    for (int i = T + M; i < fh - T; i += M)
-        mosaico_gfx_fill_rect(c, fx + T, fy + i, fw - 2 * T, 1, C8_NETL);
-    for (int i = T + M; i < fw - T; i += M)
-        mosaico_gfx_fill_rect(c, fx + i, fy + T, 1, fh - 2 * T, C8_NETL);
-
-    mosaico_gfx_fill_rect(c, fx, fy, fw, T, C8_TEXT);
-    mosaico_gfx_fill_rect(c, fx, fy + fh - T, fw, T, C8_TEXT);
-    mosaico_gfx_fill_rect(c, fx, fy, T, fh, C8_TEXT);
-    mosaico_gfx_fill_rect(c, fx + fw - T, fy, T, fh, C8_TEXT);
-
-    mosaico_gfx_fill_rect(c, fx, fy + T, fw, 2, C8_SHADE);
-    mosaico_gfx_fill_rect(c, fx + fw - 2, fy, 2, fh, C8_SHADE);
-
-    mosaico_gfx_fill_rect(c, fx - 1, fy - 1, fw + 2, 1, C8_BLACK);
-    mosaico_gfx_fill_rect(c, fx - 1, fy + fh, fw + 2, 1, C8_BLACK);
-    mosaico_gfx_fill_rect(c, fx - 1, fy, 1, fh, C8_BLACK);
-    mosaico_gfx_fill_rect(c, fx + fw, fy, 1, fh, C8_BLACK);
-}
-static void prop_player8(mosaico_canvas_t *c, int cx, int cy, uint16_t kit)
-{
-    const int x = cx, y = cy;
-    for (int q = 0; q < 8; q++) cell_at(c, x + q, y + 19, C8_SHADOW);
-    for (int r = 1; r < 7; r++)
-        for (int q = 1; q < 7; q++) cell_at(c, x + q, y + r, C8_SKIN);
-    cell_at(c, x + 2, y + 2, C8_DARK);
-    cell_at(c, x + 5, y + 2, C8_DARK);
-    for (int r = 6; r < 14; r++)
-        for (int q = 0; q < 8; q++) cell_at(c, x + q, y + r, kit);
-    for (int r = 7; r < 13; r++) {
-        cell_at(c, x - 1, y + r, C8_SKIN);
-        cell_at(c, x + 8, y + r, C8_SKIN);
-    }
-    for (int r = 14; r < 19; r++) {
-        for (int q = 0; q < 3; q++) cell_at(c, x + q, y + r, kit);
-        for (int q = 5; q < 8; q++) cell_at(c, x + q, y + r, kit);
-    }
-    for (int q = 0; q < 3; q++) {
-        cell_at(c, x + q, y + 19, C8_DARK);
-        cell_at(c, x + 5 + q, y + 19, C8_DARK);
-    }
-}
-
-static void goal_face(mosaico_canvas_t *c, int x, int y, int w, int h, int thick)
-{
-    /* Thick white frame, square mesh inside, stepped skirt down the right edge.
-     * Measured off the reference at tile resolution. */
-    for (int r = 0; r < h; r++) {
-        for (int q = 0; q < w; q++) {
-            const int border = (q < 2 || q >= w - 2 || r < 2 || r >= h - 2);
-            const int inside = (q >= 2 && q < w - 2 && r >= 2 && r < h - 2);
-            const int mesh = inside && (((q - 2) % 3) == 0 || ((r - 2) % 3) == 0);
-            if (border || mesh) cell_at(c, x + q, y + r, C8_TEXT);
-        }
-    }
-    for (int r = 0; r < h; r += 3) {
-        const int d = 1 + (r * thick) / h;
-        const int rr_max = (r + 3 <= h) ? 3 : (h - r);
-        for (int rr = 0; rr < rr_max; rr++) {
-            cell_at(c, x + w - 1 + d, y + r + rr,
-                    (d >= thick) ? C8_BLACK : C8_SHADE);
-        }
-    }
-}
-
-
-
-
-/* ---- trapezoid pitch, exactly the shape measured off the reference ----
- * far edge 20..78 at row 29, near edge 13..85 at row 101. Every mark is placed
- * in pitch space (u across, v along) and projected, so the touchlines converge
- * the way they do in the captured frame instead of running dead vertical. */
-#define PN_T  29
-#define PN_B  101
-#define PN_TL 20.0f
-#define PN_TR 78.0f
-#define PN_BL 13.0f
-#define PN_BR 85.0f
-
-static void pn_pt(mosaico_canvas_t *c, float u, float v, uint16_t col)
-{
-    const float xl = PN_TL + (PN_BL - PN_TL) * v;
-    const float xr = PN_TR + (PN_BR - PN_TR) * v;
-    const int x = (int)(xl + (xr - xl) * u + 0.5f);
-    const int y = (int)(PN_T + (PN_B - PN_T) * v + 0.5f);
-    cell_at(c, x, y, col);
-}
-
-static void pn_line(mosaico_canvas_t *c, float u0, float v0, float u1, float v1,
-                    uint16_t col)
-{
-    for (int i = 0; i <= 200; ++i) {
-        const float t = (float)i / 200.0f;
-        pn_pt(c, u0 + (u1 - u0) * t, v0 + (v1 - v0) * t, col);
-    }
-}
-
-static void prop_goal_box(mosaico_canvas_t *c, int xline, int y0, int y1)
-{
-    /* A box standing beyond the byline: front face, top face, right-hand wall. */
-    const int fx0 = 86, fx1 = 100, fy0 = 67, fy1 = 109;
-    const int D = 6;
-
-    for (int y = fy0; y <= fy1; ++y) {
-        for (int x = fx0; x <= fx1; ++x) {
-            const int edge = (x == fx0 || x == fx1 || y == fy0 || y == fy1);
-            const int mesh = (((x - fx0) % 3) == 0) && (((y - fy0) % 3) == 0);
-            if (edge || mesh) cell_at(c, x, y, edge ? C8_TEXT : C8_SHADE);
-        }
-    }
-    for (int k = 0; k <= D; ++k) {
-        for (int x = fx0; x <= fx1; ++x) {
-            const int edge = (k == 0 || k == D || x == fx0 || x == fx1);
-            const int mesh = ((k & 1) == 0) && (((x - fx0) % 3) == 0);
-            if (edge || mesh)
-                cell_at(c, x + k, fy0 - k, edge ? C8_TEXT : C8_SHADE);
-        }
-    }
-    for (int k = 0; k <= D; ++k) {
-        for (int y = fy0; y <= fy1 - k; ++y) {
-            const int edge = (k == 0 || k == D || y == fy0);
-            const int mesh = ((k & 1) == 0) && (((y - fy0) % 3) == 0);
-            if (edge || mesh) cell_at(c, fx1 + k, y - k, C8_SHADE);
-        }
-    }
-    (void)xline; (void)y0; (void)y1;
-}
-
-static void pline(mosaico_canvas_t *c, int x0, int y0, int x1, int y1, uint16_t col)
-{
-    const int dx = x1 > x0 ? x1 - x0 : x0 - x1;
-    const int dy = y1 > y0 ? y1 - y0 : y0 - y1;
-    const int sx = x0 < x1 ? 1 : -1;
-    const int sy = y0 < y1 ? 1 : -1;
-    int err = dx - dy;
-    for (;;) {
-        cell_at(c, x0, y0, col);
-        if (x0 == x1 && y0 == y1) break;
-        const int e2 = err * 2;
-        if (e2 > -dy) { err -= dy; x0 += sx; }
-        if (e2 < dx) { err += dx; y0 += sy; }
-    }
-}
-
-/* One goal: a white frame, a net of dots inside, a wall of depth down the
- * right, and -- only on the upper one -- the roof face that makes the whole
- * thing read as a box standing on the turf instead of a pasted rectangle. */
-static void goal_box(mosaico_canvas_t *c, int x0, int x1, int yt, int yb,
-                     int depth, bool with_roof)
-{
-    const uint16_t frame = C8_TEXT;
-    const uint16_t mesh = C8_SHADE;
-
-    pline(c, x0, yt, x1, yt, frame);
-    pline(c, x0, yb, x1, yb, frame);
-    pline(c, x0, yt, x0, yb, frame);
-    pline(c, x1, yt, x1, yb, frame);
-
-    for (int x = x0 + 2; x < x1; x += 3)
-        for (int y = yt + 2; y < yb; y += 3) {
-            cell_at(c, x, y, mesh);
-            if (x + 1 < x1) cell_at(c, x + 1, y, mesh);
-        }
-
-    for (int k = 1; k <= depth; ++k) {
-        pline(c, x1 + k, yt - k, x1 + k, yb - k, k == depth ? frame : mesh);
-        if (k == depth) {
-            pline(c, x0 + k, yt - k, x0 + k, yb - k, frame);
-        }
-    }
-    pline(c, x1, yt, x1 + depth, yt - depth, frame);
-    pline(c, x1, yb, x1 + depth, yb - depth, frame);
-    pline(c, x0, yt, x0 + depth, yt - depth, frame);
-    pline(c, x0, yb, x0 + depth, yb - depth, frame);
-
-    if (with_roof) {
-        pline(c, x0, yt, x0 + depth, yt - depth, frame);
-        pline(c, x0 + depth, yt - depth, x1 + depth, yt - depth, frame);
-        pline(c, x1 + depth, yt - depth, x1, yt, frame);
-        for (int k = 1; k < depth; ++k)
-            pline(c, x0 + k, yt - k, x1 + k, yt - k, mesh);
-    }
-}
-
 /* ---- turf ----------------------------------------------------------------
  *
  * Copied off a 256 x 240 native capture of the real cartridge, then scaled.
@@ -810,106 +507,6 @@ static void goal_box(mosaico_canvas_t *c, int x0, int x1, int yt, int yb,
  *
  * Drawn per pixel through mosaico_gfx, never blitted from a bitmap.
  */
-#define PX_W 480
-#define PX_TOP 220
-#define PX_BOT 480
-
-static void prop_match_pitch(mosaico_canvas_t *c, const sc_view_t *v, int y0, int y1)
-{
-    (void)v; (void)y0; (void)y1;
-
-    const uint16_t LIGHT  = MOSAICO_COLOR565(0x62D833u);
-    const uint16_t DARK   = MOSAICO_COLOR565(0x3EA81Bu);
-    const uint16_t LIGHT2 = MOSAICO_COLOR565(0x5ECD31u);
-    const uint16_t DARK2  = MOSAICO_COLOR565(0x3CA01Au);
-    const uint16_t LINE   = MOSAICO_COLOR565(0xFCFCFCu);
-
-    /* Mown bands. The ROM lays one band every two nametable rows, so 16 px on
-     * a 240 px tall picture; the strip is 260 px tall, hence 17. */
-    for (int b = 0;; ++b) {
-        const int ys = PX_TOP + b * 17;
-        if (ys >= PX_BOT) break;
-        int ye = ys + 17;
-        if (ye > PX_BOT) ye = PX_BOT;
-        const uint16_t base = (b & 1) ? DARK : LIGHT;
-        mosaico_gfx_fill_rect(c, 0, ys, PX_W, ye - ys, base);
-
-        /* turf grain: the ROM tiles carry a 3 px light / 1 px dark rhythm, one
-         * tile every 8 px -- 15 px at this width. Only the light bands show it. */
-        if ((b & 1) == 0) {
-            const uint16_t alt = LIGHT2;
-            for (int x = 11; x < PX_W; x += 15)
-                mosaico_gfx_fill_rect(c, x, ys, 4, ye - ys, alt);
-        } else {
-            for (int x = 11; x < PX_W; x += 15)
-                mosaico_gfx_fill_rect(c, x, ys, 4, ye - ys, DARK2);
-        }
-    }
-
-    /* penalty area: top line, and the vertical it drops into */
-    mosaico_gfx_fill_rect(c, 0, 322, 452, 2, LINE);
-    mosaico_gfx_fill_rect(c, 450, 322, 2, 97, LINE);
-
-    /* centre circle: one big arc coming in from the right edge */
-    mosaico_gfx_stroke_circle(c, 424.0f, 452.0f, 116.0f, 2.0f, LINE, 255);
-}
-static void prop_scoreboard(mosaico_canvas_t *c, const sc_view_t *v,
-                            const sc_match_t *m, int oy)
-{
-    /* Squashed to 25 cells so the pitch gets the room it needs. The reference
-     * gives its turf three quarters of the glass; a cabinet that eats half of
-     * it can never grow a goal that reads. */
-    const int x0 = 10, y0 = 4 + oy, w = 100, h = 25;
-
-    cells_at(c, x0, y0, w, h, C8_PANEL);
-    cells_at(c, x0, y0, w, 1, C8_ORANGE);
-    cells_at(c, x0, y0 + h - 1, w, 1, C8_BG);
-
-    {
-        char buf[24];
-        const char *line = state_line(m, v, buf, sizeof(buf));
-        uint16_t ink = state_color(m);
-        if (!v->network_online) { line = "OFFLINE"; ink = C8_YELLOW; }
-        else if (v->data_stale) { line = "STALE"; ink = C8_YELLOW; }
-        mixed_center(c, 60, y0 + 1, line, 1, ink);
-
-        if (m->state == SC_STATE_LIVE && ((v->now_ms / 500u) & 1u) == 0) {
-            cells_at(c, x0 + 2, y0 + 2, 1, 1, C8_GREEN);
-            cells_at(c, x0 + w - 3, y0 + 2, 1, 1, C8_GREEN);
-        }
-    }
-
-    crest8(c, m->home_id, m->home_abbr, x0 + 3, y0 + 4, 14);
-    crest8(c, m->away_id, m->away_abbr, x0 + w - 17, y0 + 4, 14);
-
-    cells_at(c, x0 + 22, y0 + 4, 56, 15, C8_BG);
-    cells_at(c, x0 + 22, y0 + 4, 56, 1, C8_DARK);
-    cells_at(c, x0 + 22, y0 + 18, 56, 1, C8_DARK);
-
-    {
-        const int lw = g5_width(m->home_abbr, 1);
-        const int aw = g5_width(m->away_abbr, 1);
-        g5_text(c, x0 + 10 - lw / 2, y0 + 19, m->home_abbr, 1,
-                m->state == SC_STATE_LIVE ? C8_TEXT : C8_DIM);
-        g5_text(c, x0 + w - 10 - aw / 2, y0 + 19, m->away_abbr, 1,
-                m->state == SC_STATE_LIVE ? C8_TEXT : C8_DIM);
-    }
-
-    {
-        char hb[8], ab[8];
-        snprintf(hb, sizeof(hb), "%d", (int)m->home_score);
-        snprintf(ab, sizeof(ab), "%d", (int)m->away_score);
-        const int hw2 = g5_width(hb, 2);
-        const int aw2 = g5_width(ab, 2);
-        const int gap = 12;
-        const int total = hw2 + gap + aw2;
-        const int sx = 60 - total / 2;
-        g5_text(c, sx, y0 + 7, hb, 2, C8_ORANGE);
-        g5_text(c, sx + hw2 + gap - 4, y0 + 11, ":", 1, C8_DIM);
-        g5_text(c, sx + hw2 + gap, y0 + 7, ab, 2, C8_ORANGE);
-    }
-}
-
 /* ---- one match ----------------------------------------------------------- */
 
 static void face_single(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m,
@@ -937,24 +534,50 @@ static void face_single(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_
  * starts when there is genuinely more than a wall can hold.
  */
 
-/* A compact board: badge, figure, figure, badge, state underneath. */
-static void mini_board(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m,
-                       int bx, int by, int bw)
+/* A compact board: badge, figure, figure, badge, state. */
+/* The multi-match pages are their own layout, not the single-match cabinet
+ * shrunk down. They are a list: one match per row, and the two crest columns
+ * are fixed verticals that every row shares, so the eye can read straight down
+ * the page. The score line is centred on a fixed reference width instead of its
+ * own, otherwise "1:2" and "0:0" centre differently and the margins look
+ * uneven row to row. */
+#define ROW_COL_L 12
+#define ROW_COL_R 93
+#define ROW_CREST 15
+
+/* A crest plate of one fixed diameter behind every badge. The artwork is not
+ * the same shape: Deportivo is a narrow shield, Arsenal is a full roundel, so
+ * the same 15 cells measured up as a small badge in one row and a large one in
+ * the next. The plate gives all of them the same footprint, which is what makes
+ * the two columns read as columns. */
+static void crest_plate(mosaico_canvas_t *c, int gx, int gy, int n)
 {
-    const int cx = bx + bw / 2;
+    const float cx = (float)(gx + n / 2) * (float)C8U;
+    const float cy = (float)(gy + n / 2) * (float)C8U;
+    const float r = (float)n * (float)C8U * 0.5f;
+    mosaico_gfx_fill_circle(c, cx, cy, r, MOSAICO_COLOR565(0x0C1422u), 255);
+}
 
-    cells_at(c, bx, by, bw, 28, C8_PANEL);
-    cells_at(c, bx, by, bw, 1, C8_DARK);
-    cells_at(c, bx, by + 27, bw, 1, C8_BG);
+static void row_board(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m,
+                      int by, int h)
+{
+    const int cx = 60;
+    const int cy = by + (h - ROW_CREST) / 2;
 
-    crest8(c, m->home_id, m->home_abbr, bx + 5, by + 4, 16);
-    crest8(c, m->away_id, m->away_abbr, bx + bw - 21, by + 4, 16);
+    cells_at(c, 6, by, 108, h, C8_PANEL);
+    cells_at(c, 6, by, 108, 1, C8_DARK);
+    cells_at(c, 6, by + h - 1, 108, 1, C8_BG);
+
+    crest_plate(c, ROW_COL_L, cy, ROW_CREST);
+    crest_plate(c, ROW_COL_R, cy, ROW_CREST);
+    crest8(c, m->home_id, m->home_abbr, ROW_COL_L, cy, ROW_CREST);
+    crest8(c, m->away_id, m->away_abbr, ROW_COL_R, cy, ROW_CREST);
 
     {
         char sbuf[24];
         snprintf(sbuf, sizeof(sbuf), "%d:%d", (int)m->home_score, (int)m->away_score);
-        const int w = g5_width(sbuf, 2);
-        g5_text(c, cx - w / 2, by + 5, sbuf, 2, C8_ORANGE);
+        const int wref = g5_width("0:0", 2);
+        g5_text(c, cx - wref / 2, by + 2, sbuf, 2, C8_ORANGE);
     }
 
     {
@@ -962,53 +585,9 @@ static void mini_board(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t
         const char *line = state_line(m, v, buf, sizeof(buf));
         mixed_center(c, cx, by + 19, line, 1, state_color(m));
         if (m->state == SC_STATE_LIVE && ((v->now_ms / 500u) & 1u) == 0) {
-            cells_at(c, bx + 3, by + 20, 2, 2, C8_GREEN);
+            cells_at(c, 9, by + h - 6, 2, 2, C8_GREEN);
         }
     }
-}
-
-/* A strip of pitch: mown bands, a halfway line, a small centre circle, a goal
- * hanging off each end, three a side and the ball. Enough to read as football
- * at a third of the height of the real thing. */
-static void mini_pitch(mosaico_canvas_t *c, const sc_view_t *v, int y0, int y1)
-{
-    const int h = y1 - y0;
-    const int my = y0 + h / 2;
-
-    round_rows(c, y0, y1, 4, C8_FIELD, C8_FIELD2);
-
-    for (int y = y0; y <= y1; ++y) {
-        const int hw = circle_half(y) - 2;
-        if (hw > 6) {
-            cell_at(c, 60 - hw, y, C8_LINE);
-            cell_at(c, 60 + hw, y, C8_LINE);
-        }
-    }
-    const int ehw = circle_half(my) - 2;
-    for (int x = 60 - ehw; x <= 60 + ehw; ++x) cell_at(c, x, my, C8_LINE);
-    ring8(c, 60, my, (h > 20) ? 7 : 5, C8_LINE);
-
-    cells_at(c, 60 - ehw - 2, my - 4, 2, 9, C8_BG);
-    cell_at(c, 60 - ehw - 1, my - 4, C8_TEXT);
-    cell_at(c, 60 - ehw - 1, my + 4, C8_TEXT);
-    cells_at(c, 60 + ehw + 1, my - 4, 2, 9, C8_BG);
-    cell_at(c, 60 + ehw + 2, my - 4, C8_TEXT);
-    cell_at(c, 60 + ehw + 2, my + 4, C8_TEXT);
-
-    for (int i = 0; i < 3; ++i) {
-        const int t = (int)(v->now_ms / 280u);
-        const int hx = 30 + i * 7 + ((t + i * 19) % 3) - 1;
-        const int hy = y0 + 4 + i * (h - 8) / 3 + (((t + i * 11) / 3) % 2);
-        cells_at(c, hx, hy, 2, 2, C8_ORANGE);
-
-        const int ax = 82 - i * 7 + ((t + i * 17) % 3) - 1;
-        const int ay = y0 + 4 + i * (h - 8) / 3 + (((t + i * 7) / 3) % 2);
-        cells_at(c, ax, ay, 2, 2, C8_TEXT);
-    }
-
-    const int bx = 38 + pong_pos(v->now_ms / 100u, 44, 13);
-    const int by = y0 + 3 + pong_pos(v->now_ms / 140u, h - 6, 9);
-    prop_ball(c, bx, by, 2);
 }
 
 /* ---- two matches: two half-screen scenes -------------------------------- */
@@ -1016,62 +595,30 @@ static void mini_pitch(mosaico_canvas_t *c, const sc_view_t *v, int y0, int y1)
 static void face_dual(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *a,
                       const sc_match_t *b, int ox, int oy)
 {
-    mini_board(c, v, a, 6 + ox, 2 + oy, 108);
-    mini_pitch(c, v, 31 + oy, 57 + oy);
-    mini_board(c, v, b, 6 + ox, 62 + oy, 108);
-    mini_pitch(c, v, 91 + oy, 117 + oy);
+    /* same stand as the single-match page, two rows under the lamps */
+    sc8_roof(c);
+    (void)ox;
+    (void)oy;
+    row_board(c, v, a, 18, 34);
+    row_board(c, v, b, 62, 34);
 
     if (!v->network_online) {
-        cells_at(c, 30 + ox, 59 + oy, 60, 1, C8_DARK);
+        cells_at(c, 30, 57, 60, 1, C8_DARK);
     }
 }
 
 /* ---- three matches: one scene, two rows -------------------------------- */
 
-/* Three cards in 120 cells means 40 each, and 40 will not hold a board plus a
- * strip. So the first match keeps a real scene at two thirds height and the
- * other two become rows: badge, figure, badge, clock, and a single band of
- * turf that moves. The eye gets one hero and two headlines. */
-static void face_row_card(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m,
-                          int bx, int by, int bw)
-{
-    const int cx = bx + bw / 2;
-
-    crest8(c, m->home_id, m->home_abbr, bx + 3, by + 2, 14);
-    crest8(c, m->away_id, m->away_abbr, bx + bw - 17, by + 2, 14);
-
-    {
-        char sbuf[24];
-        snprintf(sbuf, sizeof(sbuf), "%d:%d", (int)m->home_score, (int)m->away_score);
-        const int w = g5_width(sbuf, 2);
-        g5_text(c, cx - w / 2, by + 3, sbuf, 2, C8_ORANGE);
-    }
-
-    {
-        char buf[24];
-        const char *line = state_line(m, v, buf, sizeof(buf));
-        mixed_center(c, cx, by + 17, line, 1, state_color(m));
-    }
-
-    /* One band of turf under the row, scrolling: the cheapest possible way to
-     * keep a small card alive. */
-    {
-        const int phase = (int)(v->now_ms / 120u) % 8;
-        for (int x = bx + 2; x < bx + bw - 2; ++x) {
-            cell_at(c, x, by + 26, C8_FIELD);
-            if (((x + phase) & 3) == 0) cell_at(c, x, by + 26, C8_FIELD2);
-        }
-        cell_at(c, bx + bw / 2, by + 26, C8_LINE);
-    }
-}
-
+/* Three matches on 120 cells: the first gets a taller panel, the other two are
+ * plain rows. All three share the row_board columns, so the crests stack. */
 static void face_triple(mosaico_canvas_t *c, const sc_view_t *v,
                         const int *idx, int n, int ox, int oy)
 {
-    /* Hero: the first match keeps the cabinet and a shallow pitch. */
+    sc8_roof(c);
     const sc_match_t *hero = &v->board->m[idx[0]];
-    const int y0 = 2 + oy;
-    const int yb = y0 + 30;
+    const int y0 = 8 + oy;
+    const int yb = y0 + 46;
+    const int hcy = y0 + (46 - ROW_CREST) / 2;
 
     cells_at(c, 34, yb - 2, 3, 10, C8_DARK);
     cells_at(c, 83, yb - 2, 3, 10, C8_DARK);
@@ -1080,23 +627,23 @@ static void face_triple(mosaico_canvas_t *c, const sc_view_t *v,
         const int hw = circle_half(y0);
         if (hw > 1) cells_at(c, 60 - hw, y0, hw * 2, 1, C8_ORANGE);
     }
-    crest8(c, hero->home_id, hero->home_abbr, 20, y0 + 8, 18);
-    crest8(c, hero->away_id, hero->away_abbr, 82, y0 + 8, 18);
+
+    crest_plate(c, ROW_COL_L, hcy, ROW_CREST);
+    crest_plate(c, ROW_COL_R, hcy, ROW_CREST);
+    crest8(c, hero->home_id, hero->home_abbr, ROW_COL_L, hcy, ROW_CREST);
+    crest8(c, hero->away_id, hero->away_abbr, ROW_COL_R, hcy, ROW_CREST);
     {
         char sbuf[24];
         snprintf(sbuf, sizeof(sbuf), "%d:%d", (int)hero->home_score, (int)hero->away_score);
-        const int w = g5_width(sbuf, 2);
-        g5_text(c, 60 - w / 2, y0 + 9, sbuf, 2, C8_ORANGE);
+        const int wref = g5_width("0:0", 2);
+        g5_text(c, 60 - wref / 2, y0 + 12, sbuf, 2, C8_ORANGE);
         char buf[24];
-        mixed_center(c, 60, y0 + 24, state_line(hero, v, buf, sizeof(buf)), 1,
+        mixed_center(c, 60, y0 + 31, state_line(hero, v, buf, sizeof(buf)), 1,
                      state_color(hero));
     }
-    mini_pitch(c, v, 35 + oy, 56 + oy);
-
-    face_row_card(c, v, &v->board->m[idx[1]], 6 + ox, 60 + oy, 108);
+    row_board(c, v, &v->board->m[idx[1]], 54 + oy, 32);
     if (n > 2) {
-        cells_at(c, 20 + ox, 88 + oy, 80, 1, C8_DARK);
-        face_row_card(c, v, &v->board->m[idx[2]], 6 + ox, 91 + oy, 108);
+        row_board(c, v, &v->board->m[idx[2]], 86 + oy, 32);
     }
 
     if (!v->network_online) mixed_center(c, C8W / 2 + ox, 116 + oy, "OFFLINE", 1, C8_YELLOW);
@@ -1111,6 +658,7 @@ static void quad_cell(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t 
 {
     const int cx = bx + bw / 2;
 
+    (void)bh;
     cells_at(c, bx, by, bw, 24, C8_PANEL);
     cells_at(c, bx, by, bw, 1, C8_DARK);
     cells_at(c, bx, by + 23, bw, 1, C8_BG);
@@ -1130,19 +678,11 @@ static void quad_cell(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t 
         mixed_center(c, cx, by + 19, line, 1, state_color(m));
     }
 
-    /* Turf in the lower half of the cell, with a halfway line and the ball. */
-    const int py0 = by + 25, py1 = by + bh;
-    for (int y = py0; y <= py1; ++y) {
-        const uint16_t col = (((y - py0) / 4) & 1) ? C8_FIELD2 : C8_FIELD;
-        cells_at(c, bx + 1, y, bw - 2, 1, col);
-    }
-    for (int x = bx + 1; x < bx + bw - 1; ++x) cell_at(c, x, py0 + (py1 - py0) / 2, C8_LINE);
-    cell_at(c, cx, py0 + (py1 - py0) / 2, C8_TEXT);
-    {
-        const int bxx = bx + 4 + pong_pos(v->now_ms / 110u, bw - 10, 7);
-        const int byy = py0 + 2 + pong_pos(v->now_ms / 150u, py1 - py0 - 4, 5);
-        prop_ball(c, bxx, byy, 2);
-    }
+    /* No turf: the owner called those little strips a fake pitch. The lower
+     * half of the cell carries the two short names instead. */
+    (void)v;
+    mixed_center(c, bx + bw / 2 - 14, by + 28, m->home_abbr, 1, C8_TEXT);
+    mixed_center(c, bx + bw / 2 + 14, by + 28, m->away_abbr, 1, C8_TEXT);
 }
 
 static void face_quad(mosaico_canvas_t *c, const sc_view_t *v,
@@ -1152,11 +692,12 @@ static void face_quad(mosaico_canvas_t *c, const sc_view_t *v,
     int page = 0;
     if (pages > 1) page = (int)((v->now_ms / 4500u) % (uint32_t)pages);
 
+    sc8_roof(c);
     for (int k = 0; k < 4; ++k) {
         const int i = page * 4 + k;
         if (i >= n) break;
         const int bx = (k & 1) ? 62 : 4;
-        const int by = (k & 2) ? 62 : 2;
+        const int by = (k & 2) ? 68 : 8;
         quad_cell(c, v, &v->board->m[idx[i]], bx + ox, by + oy, 54, 54);
     }
 
@@ -1175,126 +716,77 @@ static void face_quad(mosaico_canvas_t *c, const sc_view_t *v,
 
 /* ---- idle: the next kickoff, nothing else ------------------------------- */
 
-static void face_empty(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy);
-
-/* The guard dims by compositing a black veil, but a veil alone cannot halve a
- * composition whose area is mostly green pitch. So the dim face drops the art
- * entirely and keeps only the information -- badge, score, state -- on black. */
-static void face_dim(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
-{
-    int idx[2];
-    int n = 0;
-    for (int i = 0; i < v->board->count && n < 2; ++i) {
-        if (v->skip_mask & (1u << i)) continue;
-        idx[n++] = i;
-    }
-    if (n == 0) {
-        face_empty(c, v, ox, oy);
-        return;
-    }
-
-    const int rows = (n == 1) ? 1 : 2;
-    const int sz = 20;
-    const int top = (rows == 1) ? 38 : 20;
-    const int step = 44;
-    for (int k = 0; k < n; ++k) {
-        const sc_match_t *m = &v->board->m[idx[k]];
-        const int ry = top + oy + k * step;
-        crest8(c, m->home_id, m->home_abbr, 12 + ox, ry, sz);
-        crest8(c, m->away_id, m->away_abbr, C8W - 12 - sz + ox, ry, sz);
-
-        char sbuf[24];
-        snprintf(sbuf, sizeof(sbuf), "%d:%d", (int)m->home_score, (int)m->away_score);
-        const int w = g5_width(sbuf, 2);
-        g5_text(c, C8W / 2 + ox - w / 2, ry + sz / 2 - 6, sbuf, 2, C8_DIM);
-    }
-
-    {
-        char buf[24];
-        const char *line = state_line(&v->board->m[idx[0]], v, buf, sizeof(buf));
-        mixed_center(c, C8W / 2 + ox, (rows == 1 ? 76 : 100) + oy, line, 1, C8_DIM);
-    }
-}
-
+/* The old DIM face -- badge, score and state on black -- is gone: every idle
+ * step now fades the one board instead of building a second page. */
 
 static void face_idle(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
 {
-    const sc_match_t *next = NULL;
-    for (int i = 0; i < v->board->count; ++i) {
-        const sc_match_t *m = &v->board->m[i];
-        if (m->state != SC_STATE_PRE) continue;
-        if (!next || m->start_epoch < next->start_epoch) next = m;
-    }
+    (void)ox;
+    (void)oy;
+    /* Nothing on the board: keep the cabinet, change the caption. A pitch with
+     * a corner label was a different page, and the owner wants one page. */
+    sc8_board_plain(c, v, NULL, "没有比赛", "等待开赛");
+}
 
-    if (!next) {
-        /* Nothing inside the window: say nothing rather than invent a fixture.
-         * The old fallback drew the first two clubs of the table at 0:0, which
-         * is a match that does not exist. */
-        face_empty(c, v, ox, oy);
+/* ---- deep: one cell adrift ---------------------------------------------- */
+
+/* ---- night face ---------------------------------------------------------
+ *
+ * The screen saver cannot be the match board. A board fills the glass with
+ * roof, cabinet, dial, pitch and four badges, and a picture that big has to sit
+ * *somewhere* all night: whatever does not move keeps ageing, and a picture
+ * that fills the panel cannot travel far without falling off the edge.
+ *
+ * So the saver keeps three things and gives the rest of the panel back to
+ * black: the score, the minute with its half, and the two abbreviations. Black
+ * sub-pixels are off sub-pixels, so on an AMOLED the largest part of the glass
+ * spends the night not ageing at all, and the few lit strokes are small enough
+ * to circle the whole screen without ever being cut. */
+static void face_night(mosaico_canvas_t *c, const sc_view_t *v)
+{
+    int idx[SC_MAX_MATCHES];
+    int n = 0;
+    for (int i = 0; i < v->board->count && n < SC_MAX_MATCHES; ++i) {
+        if (v->skip_mask & (1u << i)) continue;
+        idx[n++] = i;
+    }
+    const uint16_t c_score = MOSAICO_COLOR565(0x7A440Cu);
+    const uint16_t c_state = MOSAICO_COLOR565(0x4A5058u);
+    const uint16_t c_sub = MOSAICO_COLOR565(0x424850u);
+
+    if (n == 0) {
+        mixed_center(c, C8W / 2, 34, "没有比赛", 1, c_state);
+        mixed_center(c, C8W / 2, 54, "等待开赛", 1, c_sub);
         return;
     }
 
-    /* Two crests and the kickoff time between them: the whole message. */
-    crest8(c, next->home_id, next->home_abbr, 8 + ox, 40 + oy, 28);
-    crest8(c, next->away_id, next->away_abbr, 84 + ox, 40 + oy, 28);
+    const sc_match_t *m = &v->board->m[idx[0]];
 
-    if (v->now_epoch > 0 && next->start_epoch > 0) {
-        int64_t local = next->start_epoch + v->tz_offset_sec;
-        int hh = (int)((local / 3600) % 24);
-        int mm = (int)((local / 60) % 60);
-        if (hh < 0) hh += 24;
-        if (mm < 0) mm += 60;
-        char hhmm[8];
-        snprintf(hhmm, sizeof(hhmm), "%02d:%02d", hh, mm);
-        const int w = g5_width(hhmm, 2);
-        g5_text(c, C8W / 2 + ox - w / 2, 48 + oy, hhmm, 2, C8_ORANGE);
-    } else {
-        mixed_center(c, C8W / 2 + ox, 50 + oy, "--", 1, C8_DIM);
+    char sbuf[16];
+    char line[128];
+
+    /* Both badges stay, and each name sits directly under its own badge: the
+     * name exists to say which badge that is, so pulling the two names out into
+     * one centred line under the score breaks the only link they have. Two
+     * 14-cell thumbnails are a rounding error against a panel this size; the
+     * league tag is the one line a glance never needs. */
+    crest8(c, m->home_id, m->home_abbr, 18, 22, 14);
+    crest8(c, m->away_id, m->away_abbr, 88, 22, 14);
+
+    snprintf(sbuf, sizeof(sbuf), "%d:%d", (int)m->home_score, (int)m->away_score);
+    const int wref = g5_width(sbuf, 2);
+    g5_text(c, (C8W - wref) / 2, 22, sbuf, 2, c_score);
+
+    mixed_center(c, 25, 38, m->home_abbr, 1, c_sub);
+    mixed_center(c, 95, 38, m->away_abbr, 1, c_sub);
+
+    const char *half = "";
+    if (m->state == SC_STATE_LIVE) {
+        half = (m->minute > 45) ? "下半场" : "上半场";
     }
+    snprintf(line, sizeof(line), "%s %s", m->detail, half);
+    mixed_center(c, C8W / 2, 58, line, 1, c_state);
 }
-
-/* ---- saver: Pong -------------------------------------------------------- */
-
-static void prop_goal_scene(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
-{
-    /* A goal standing on grass, front on: wide and low the way a real mouth
-     * is, white frame, two strands of net, the ball on the spot. */
-    round_rows(c, 46 + oy, 106 + oy, 10, C8_FIELD, C8_FIELD2);
-    cells_at(c, 2 + ox, 106 + oy, 116, 12, C8_PANEL);
-
-    const int gx = 27 + ox, gy = 22 + oy, gw = 66, gh = 24;
-    /* Same construction as the goals on the pitch, scaled up: a darker back
-     * panel, strands running into it, and a frame that is open along the
-     * goal line so the mouth reads as a mouth. */
-    cells_at(c, gx, gy, gw, gh, C8_BG);
-    for (int x = 4; x < gw - 3; x += 4) cells_at(c, gx + x, gy + 3, 1, gh - 5, C8_DARK);
-    for (int y = 4; y < gh - 3; y += 4) cells_at(c, gx + 3, gy + y, gw - 5, 1, C8_DARK);
-    cells_at(c, gx, gy, gw, 2, C8_TEXT);
-    cells_at(c, gx, gy, 2, gh, C8_TEXT);
-    cells_at(c, gx + gw - 2, gy, 2, gh, C8_TEXT);
-
-    for (int x = 20; x <= 100; x += 3) cell_at(c, x + ox, 62 + oy, C8_TEXT);
-    cells_at(c, 59 + ox, 84 + oy, 2, 2, C8_TEXT);
-
-    const int bob = (int)((v->now_ms / 1800u) & 1u);
-    prop_ball(c, 56 + ox, 92 + oy + bob, 10);
-}
-
-/* ---- empty: the ground, and nothing claimed on it ----------------------- */
-
-static void face_saver(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
-{
-    (void)ox;
-    (void)oy;
-    /* The saver is the same cabinet as the match face, panel switched off --
-     * see sc8_board_saver. It owns its own burn-in drift, so the guard offset
-     * is not applied here: shifting a frame that deliberately stays put would
-     * drag the cabinet off the glass edge. */
-    sc8_board_saver(c, v);
-}
-
-
-/* ---- deep: one cell adrift ---------------------------------------------- */
 
 static void face_deep(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
 {
@@ -1391,8 +883,13 @@ static void face_goal(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
     const bool alt = ((v->now_ms / 180u) & 1u) != 0;
     const uint8_t kind = v->goal_kind;
     const bool red = (kind == SC_EV_RED);
-    const uint16_t ink = red ? C8_RED : (alt ? C8_YELLOW : C8_ORANGE);
-    const uint16_t bg = alt ? C8_PANEL : C8_BG;
+    const bool miss = (kind == SC_EV_MISS);
+    /* A miss is not a celebration: no palette beat on the background, and dim
+     * ink instead of the warm goal colours. */
+    const uint16_t ink = red ? C8_RED
+                        : miss ? C8_DIM
+                        : (alt ? C8_YELLOW : C8_ORANGE);
+    const uint16_t bg = (alt && !miss) ? C8_PANEL : C8_BG;
 
     cells_at(c, 0, 0, C8W, C8H, bg);
 
@@ -1414,6 +911,7 @@ static void face_goal(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
     }
 
     const char *title = red ? "RED"
+                       : miss ? "MISS"
                        : (kind == SC_EV_PENALTY) ? "PEN"
                        : (kind == SC_EV_OWN) ? "OG"
                        : "GOAL";
@@ -1539,32 +1037,12 @@ static void face_goal(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
 
 /* ---- entry ------------------------------------------------------------- */
 
-void sc8_render(mosaico_canvas_t *c, const sc_view_t *v)
+/* One composition, three brightnesses: NORMAL, DIM and SAVER all show the same
+ * picture, the guard only takes light out of it. The saver used to be a second
+ * design; the owner's verdict was blunt and correct -- a screen that rearranges
+ * itself when it dims is a different page, not a sleeping one. */
+static void face_board(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
 {
-    if (!c || !v || !v->board) return;
-
-    /* Whole cells only: a half-cell shift would leave a grey seam, which is
-     * both ugly and the exact thing the guard exists to prevent. */
-    const int ox = (v->dx > 0 ? v->dx : 0) / C8U;
-    const int oy = (v->dy > 0 ? v->dy : 0) / C8U;
-
-    mosaico_canvas_clear(c, C8_BG);
-
-    if (v->goal_active) { face_goal(c, v, ox, oy); return; }
-    if (v->guard_mode == SC_GUARD_DEEP) { face_deep(c, v, ox, oy); return; }
-    if (v->guard_mode == SC_GUARD_DIM) {
-        face_dim(c, v, ox, oy);
-        mosaico_gfx_dim_rect(c, 0, 0, SC_LCD_W, SC_LCD_H,
-                             sc_guard_dim_alpha(v->guard_mode));
-        return;
-    }
-    if (v->guard_mode == SC_GUARD_SAVER) {
-        face_saver(c, v, ox, oy);
-        mosaico_gfx_dim_rect(c, 0, 0, SC_LCD_W, SC_LCD_H,
-                             sc_guard_dim_alpha(v->guard_mode));
-        return;
-    }
-
     int idx[SC_MAX_MATCHES];
     int n = 0;
     for (int i = 0; i < v->board->count && n < SC_MAX_MATCHES; ++i) {
@@ -1577,42 +1055,146 @@ void sc8_render(mosaico_canvas_t *c, const sc_view_t *v)
     else if (n == 2) face_dual(c, v, &v->board->m[idx[0]], &v->board->m[idx[1]], ox, oy);
     else if (n == 3) face_triple(c, v, idx, n, ox, oy);
     else face_quad(c, v, idx, n, ox, oy);
-}static void goal_net2(mosaico_canvas_t *c, int x, int y, int w, int h)
+}
+
+/* ---- burn-in drift -------------------------------------------------------
+ *
+ * Snapping the guard's offset into a per-element coordinate was the wrong
+ * shape for this: the cabinet face pins its own absolute coordinates and threw
+ * the offset away, so the saver sat perfectly still -- which is not a screen
+ * saver at all, it is a static picture with a lower backlight, and on an AMOLED
+ * that burns in exactly as fast.
+ *
+ * So the frame is composed off-screen and stamped onto the panel at the drifted
+ * position. Roof, cabinet, pitch and every glyph move together; no pixel is lit
+ * in the same place for the whole idle stretch. */
+static uint16_t *s_frame_px;
+static mosaico_canvas_t s_framec;
+static bool s_frame_ready;
+
+static mosaico_canvas_t *frame_canvas(void)
 {
-    /* One sheet of netting: two-tile mesh, one-tile frame, and a one-tile wall
-     * down the left edge so the sheet has visible thickness. */
-    for (int rr = 0; rr < h; rr++) {
-        for (int q = 0; q < w; q++) {
-            const int edge = (q == 0 || q == w - 1 || rr == 0 || rr == h - 1);
-            const int mesh = ((q % 2) == 0) && ((rr % 2) == 0);
-            if (edge || mesh) cell_at(c, x + q, y + rr, C8_TEXT);
+    if (s_frame_ready) return &s_framec;
+#ifdef SC_LED_HOST
+    s_frame_px = (uint16_t *)malloc(sizeof(uint16_t) * SC_LCD_W * SC_LCD_H);
+#else
+    s_frame_px = (uint16_t *)heap_caps_malloc(sizeof(uint16_t) * SC_LCD_W * SC_LCD_H,
+                                              MALLOC_CAP_SPIRAM);
+#endif
+    if (!s_frame_px) return NULL;
+    mosaico_canvas_init(&s_framec, s_frame_px, SC_LCD_W, SC_LCD_H);
+    s_frame_ready = true;
+    return &s_framec;
+}
+
+/* Copy the composed frame down at an integer offset, wrapping around instead of
+ * leaving a margin. The picture travels across the whole panel and every lit
+ * region eventually lands somewhere new; a margin or an edge smear would either
+ * frame the panel in black or paint a fixed bar that never changes address,
+ * which is the opposite of the point. */
+static void stamp_shifted(mosaico_canvas_t *dst, const mosaico_canvas_t *src,
+                          int dx, int dy, int wrap)
+{
+    if (!dst || !src || !dst->pixels || !src->pixels) return;
+
+    const int w = src->width;
+    const int h = src->height;
+
+    for (int y = 0; y < dst->height; ++y) {
+        int sy = y - dy;
+        if (wrap) {
+            sy %= h;
+            if (sy < 0) sy += h;
+        } else if (sy < 0 || sy >= h) {
+            /* Night face: the source is pure black, so whatever the panel shows
+             * outside the content is the same black it dropped. Pushing a wrapped
+             * copy in from the far edge instead slices words in half. */
+            uint16_t *dp = dst->pixels + (size_t)y * (size_t)dst->width;
+            for (int x = 0; x < dst->width; ++x) dp[x] = 0;
+            continue;
         }
-    }
-    for (int rr = 0; rr < h; rr++) cell_at(c, x - 1, y + rr, C8_SHADE);
-    for (int q = -1; q <= w; q++) {
-        cell_at(c, x + q, y - 1, C8_BLACK);
-        cell_at(c, x + q, y + h, C8_BLACK);
-    }
-    for (int rr = 0; rr < h; rr++) {
-        cell_at(c, x - 2, y + rr, C8_BLACK);
-        cell_at(c, x + w, y + rr, C8_BLACK);
+        const uint16_t *sp = src->pixels + (size_t)sy * (size_t)w;
+        uint16_t *dp = dst->pixels + (size_t)y * (size_t)dst->width;
+        for (int x = 0; x < dst->width; ++x) {
+            int sx = x - dx;
+            if (wrap) {
+                sx %= w;
+                if (sx < 0) sx += w;
+            } else if (sx < 0 || sx >= w) {
+                dp[x] = 0;
+                continue;
+            }
+            dp[x] = sp[sx];
+        }
     }
 }
 
-static void net_trap(mosaico_canvas_t *c, int x, int y, int wtop, int wbot, int h)
+/* Logo limiter + panel dim in one pass. A flat dim_rect scales the bright
+ * score digits down no harder than the dark backing, so the digits stay the
+ * single hottest region on an AMOLED and keep cooking the same sub-pixels.
+ * Here the top end of the range is pulled an extra notch: bright pixels fade
+ * faster than the background, which is what every OLED vendor means by a logo
+ * brightness limiter. */
+static void dim_adaptive(mosaico_canvas_t *c, int alpha)
 {
-    for (int r = 0; r < h; r++) {
-        const int wr = (h > 1) ? wtop + (wbot - wtop) * r / (h - 1) : wtop;
-        for (int q = 0; q <= wr; q++) {
-            const int edge = (q == 0 || q == wr || r == 0 || r == h - 1);
-            const int mesh = ((q % 3) == 0) && ((r % 3) == 0);
-            if (edge || mesh) cell_at(c, x + q, y + r, C8_TEXT);
-        }
-        cell_at(c, x - 1, y + r, C8_BLACK);
-        cell_at(c, x + wr + 1, y + r, C8_BLACK);
+    if (!c || !c->pixels || alpha <= 0) return;
+
+    int hi = alpha + (alpha * 45) / 100;
+    if (hi > 245) hi = 245;
+
+    const int n = c->width * c->height;
+    for (int i = 0; i < n; ++i) {
+        const uint16_t p = c->pixels[i];
+        int r = (p >> 11) & 0x1F;
+        int g = (p >> 5) & 0x3F;
+        int b = p & 0x1F;
+        const int l = ((r * 255 / 31) * 30 + (g * 255 / 63) * 59 + (b * 255 / 31) * 11) / 100;
+        const int a = (l > 96) ? hi : alpha;
+        const int f = 255 - a;
+        r = (r * f) / 255;
+        g = (g * f) / 255;
+        b = (b * f) / 255;
+        c->pixels[i] = (uint16_t)((r << 11) | (g << 5) | b);
     }
-    for (int q = -1; q <= wtop + 1; q++) cell_at(c, x + q, y - 1, C8_BLACK);
-    for (int q = -1; q <= wbot + 1; q++) cell_at(c, x + q, y + h, C8_BLACK);
+}
+
+void sc8_render(mosaico_canvas_t *c, const sc_view_t *v)
+{
+    if (!c || !v || !v->board) return;
+
+    const uint8_t mode = v->guard_mode;
+    const bool dimmed = (!v->goal_active) &&
+                        (mode == SC_GUARD_DIM || mode == SC_GUARD_SAVER);
+
+    mosaico_canvas_t *cv = frame_canvas();
+    if (!cv) {
+        /* No scratch buffer: draw straight to the panel and lose the drift
+         * rather than show nothing. */
+        mosaico_canvas_clear(c, C8_BG);
+        if (v->goal_active) face_goal(c, v, 0, 0);
+        else if (mode == SC_GUARD_DEEP) face_deep(c, v, 0, 0);
+        else face_board(c, v, 0, 0);
+        if (dimmed) {
+            dim_adaptive(c, sc_guard_dim_alpha(mode));
+        }
+        return;
+    }
+
+    mosaico_canvas_clear(cv, MOSAICO_COLOR565(0x000000u));
+
+    if (v->goal_active) face_goal(cv, v, 0, 0);
+    else if (mode == SC_GUARD_DEEP) face_deep(cv, v, 0, 0);
+    /* DIM still shows the board so a glance reads the match; SAVER and lower
+     * drop to the night face, which is the only composition small enough to
+     * travel across the panel without being cut. */
+    else if (mode == SC_GUARD_SAVER) face_night(cv, v);
+    else face_board(cv, v, 0, 0);
+
+    stamp_shifted(c, cv, v->dx, v->dy, mode != SC_GUARD_SAVER);
+
+    if (dimmed && mode == SC_GUARD_DIM) {
+        dim_adaptive(c, sc_guard_dim_alpha(mode));
+    }
 }
 
 /* ---- restored after the duplicate-function cleanup ---- */
@@ -1625,10 +1207,5 @@ static int pong_pos(uint32_t t, int span, int phase)
     return (v <= span) ? v : period - v;
 }
 
-static void face_empty(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
-{
-    prop_match_pitch(c, v, 29 + oy, 97 + oy);
-    cells_at(c, 18 + ox, 100 + oy, 84, 13, C8_PANEL);
-    sc8_text(c, (26 + ox) * C8U, (101 + oy) * C8U, "NO MATCH", 7, 0, C8_TEXT);
-    sc8_text(c, (26 + ox) * C8U, (108 + oy) * C8U, "WAITING FOR KICK-OFF", 6, 0, C8_DIM);
-}
+/* face_empty lived here. face_idle paints the same cabinet-and-caption frame,
+ * so the duplicate is gone rather than kept alive with a public wrapper. */

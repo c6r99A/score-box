@@ -1,5 +1,7 @@
 #include "score_led.h"
 
+#include "score_model.h"
+
 #ifndef SC_LED_HOST
 
 #include "driver/rmt_encoder.h"
@@ -29,9 +31,21 @@ static const uint8_t AWAY_HOT[3] = { 60, 200, 255 };
 
 static int s_home, s_away;
 static int s_goal_side = -1;
+static int s_ev_kind = SC_EV_NONE;
 static uint32_t s_goal_start;
 static uint32_t s_last_paint;
 static bool s_dirty = true;
+
+/* How long each event owns the strip. A red card is a statement, a missed
+ * penalty is a shrug: they must not read as the same 1.5 s celebration. */
+static uint32_t event_ms(int kind)
+{
+    switch (kind) {
+    case SC_EV_RED:  return 900u;
+    case SC_EV_MISS: return 500u;
+    default:         return 1500u;
+    }
+}
 
 static void encode(void)
 {
@@ -117,21 +131,28 @@ void sc_led_set_scores(int home, int away)
     s_dirty = true;
 }
 
-void sc_led_goal(int side, uint32_t now_ms)
+void sc_led_event(int side, int kind, uint32_t now_ms)
 {
     s_goal_side = (side == 0) ? 0 : 1;
+    s_ev_kind = (kind == SC_EV_NONE) ? SC_EV_GOAL : kind;
     s_goal_start = now_ms;
     s_dirty = true;
+}
+
+void sc_led_goal(int side, uint32_t now_ms)
+{
+    sc_led_event(side, SC_EV_GOAL, now_ms);
 }
 
 void sc_led_tick(uint32_t now_ms)
 {
     if (!s_chan) return;
 
-    const uint32_t GOAL_MS = 1500u;
-    const bool chasing = (s_goal_side >= 0) && (now_ms - s_goal_start < GOAL_MS);
+    const bool chasing = (s_goal_side >= 0) &&
+                         (now_ms - s_goal_start < event_ms(s_ev_kind));
     if (!chasing && s_goal_side >= 0) {
-        s_goal_side = -1;      /* chase finished: fall back to the score bar */
+        s_goal_side = -1;      /* event finished: fall back to the score bar */
+        s_ev_kind = SC_EV_NONE;
         s_dirty = true;
     }
 
@@ -141,7 +162,25 @@ void sc_led_tick(uint32_t now_ms)
     s_dirty = false;
 
     memset(s_rgb, 0, sizeof(s_rgb));
-    if (chasing) {
+    if (chasing && s_ev_kind == SC_EV_RED) {
+        /* Two hard red flashes: a sending-off, not a celebration. */
+        const uint32_t gt = now_ms - s_goal_start;
+        const bool on = ((gt / 190u) % 2u) == 0u;
+        for (unsigned i = 0; i < LED_COUNT; ++i) {
+            s_rgb[i][0] = on ? 255 : 36;
+            s_rgb[i][1] = on ? 22 : 5;
+            s_rgb[i][2] = on ? 22 : 5;
+        }
+    } else if (chasing && s_ev_kind == SC_EV_MISS) {
+        /* A single dim white flash that fades: nothing went in. */
+        const uint32_t gt = now_ms - s_goal_start;
+        const uint8_t v = (gt < 180u) ? 96 : (gt < 330u ? 40 : 14);
+        for (unsigned i = 0; i < LED_COUNT; ++i) {
+            s_rgb[i][0] = v;
+            s_rgb[i][1] = v;
+            s_rgb[i][2] = v;
+        }
+    } else if (chasing) {
         const uint8_t *dim = (s_goal_side == 0) ? HOME_RGB : AWAY_RGB;
         const uint8_t *hot = (s_goal_side == 0) ? HOME_HOT : AWAY_HOT;
         const uint32_t gt = now_ms - s_goal_start;
@@ -186,6 +225,7 @@ static int s_home, s_away;
 bool sc_led_init(void) { return true; }
 void sc_led_deinit(void) {}
 void sc_led_set_scores(int home, int away) { s_home = home; s_away = away; }
+void sc_led_event(int side, int kind, uint32_t now_ms) { (void)side; (void)kind; (void)now_ms; }
 void sc_led_goal(int side, uint32_t now_ms) { (void)side; (void)now_ms; }
 void sc_led_tick(uint32_t now_ms) { (void)now_ms; }
 int sc_led_host_home(void) { return s_home; }

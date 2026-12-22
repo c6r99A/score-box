@@ -382,8 +382,17 @@ static void read_details(const char *comp_b, const char *comp_e, sc_match_t *m)
 
         const bool is_red = red_flag || strstr(text, "Red Card") != NULL ||
                             strstr(text, "red card") != NULL;
+        /* ESPN writes a converted penalty as "Penalty - Scored", which carries
+         * no "Goal" substring at all -- testing only for Goal silently dropped
+         * every penalty that went in. */
         const bool is_goal = strstr(text, "Goal") != NULL ||
-                             strstr(text, "goal") != NULL;
+                             strstr(text, "goal") != NULL ||
+                             strstr(text, "Scored") != NULL ||
+                             strstr(text, "scored") != NULL;
+        const bool is_miss = strstr(text, "Missed") != NULL ||
+                             strstr(text, "missed") != NULL ||
+                             strstr(text, "Saved") != NULL ||
+                             strstr(text, "saved") != NULL;
 
         if (is_red) {
             /* Second yellow is a sending-off too, and ESPN labels it as such
@@ -404,6 +413,14 @@ static void read_details(const char *comp_b, const char *comp_e, sc_match_t *m)
             m->ev_kind = (pk_flag || strstr(text, "Penalty") != NULL) ? SC_EV_PENALTY
                         : (own_flag || strstr(text, "Own") != NULL) ? SC_EV_OWN
                         : SC_EV_GOAL;
+            copy_trunc(m->ev_team_id, sizeof(m->ev_team_id), tid);
+            m->ev_minute = parse_minute(clock);
+        } else if (is_miss) {
+            /* The strike happened and the ball did not go in. ESPN keeps
+             * penaltyKick true on these too, so this branch must sit after the
+             * goal test; it is the only event that changes nothing on the
+             * scoreline yet still deserves a cue. */
+            m->ev_kind = SC_EV_MISS;
             copy_trunc(m->ev_team_id, sizeof(m->ev_team_id), tid);
             m->ev_minute = parse_minute(clock);
         }

@@ -32,8 +32,15 @@ void sc8_render(mosaico_canvas_t *c, const sc_view_t *v);
  * product keeps its cheaper 120-cell grid. */
 void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m);
 
-/* The screensaver: the same cabinet with the panel switched off. */
-void sc8_board_saver(mosaico_canvas_t *c, const sc_view_t *v);
+void sc8_roof(mosaico_canvas_t *c);
+
+/* One of the five competition marks at twelve cells, top-left at (gx, gy). */
+void sc8_league_mark(mosaico_canvas_t *c, uint8_t idx, int gx, int gy);
+
+/* The same cabinet with a caption instead of a scoreline: no match on today, or
+ * a kickoff inside the half hour. */
+void sc8_board_plain(mosaico_canvas_t *c, const sc_view_t *v,
+                     const sc_match_t *m, const char *head, const char *sub);
 
 /* Dot-matrix text, in physical pixels. The multi-match and standby faces use
  * these instead of the 4-bit cfont: that path needed `mb_fonts_data.c` plus the

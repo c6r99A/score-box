@@ -228,9 +228,65 @@ static long brightness(const uint16_t *fb)
     return sum;
 }
 
+static void test_league_marks(void)
+{
+    /* One frame per competition: the owner follows five, and a LaLiga fixture
+     * showing the Premier League lion was a real defect. Each frame keeps the
+     * same layout so only the mark and the competition line change. */
+    static const char *const tag[5] = {"英超", "西甲", "德甲", "法甲", "欧冠"};
+    static const char *const host[5] = {"曼城", "皇马", "拜仁", "巴黎", "拜仁"};
+    static const char *const guest[5] = {"阿森纳", "巴萨", "多特", "马赛", "皇马"};
+    static const char *const hid[5] = {"382", "86", "132", "160", "132"};
+    static const char *const aid[5] = {"359", "83", "124", "176", "86"};
+
+    uint16_t *fb = new_fb();
+    mosaico_canvas_t c;
+    mosaico_canvas_init(&c, fb, SC_LCD_W, SC_LCD_H);
+
+    for (int i = 0; i < 5; ++i) {
+        sc_board_t b;
+        memset(&b, 0, sizeof(b));
+        b.count = 1;
+        b.updated_ms = 1000u;
+        b.live_mask = 1u;
+        b.ok_mask = 0x1Fu;
+
+        sc_match_t *m = &b.m[0];
+        memset(m, 0, sizeof(*m));
+        strcpy(m->id, "401883000");
+        m->league_idx = (uint8_t)i;
+        strcpy(m->league_tag, tag[i]);
+        strcpy(m->home_abbr, host[i]);
+        strcpy(m->away_abbr, guest[i]);
+        strcpy(m->home_id, hid[i]);
+        strcpy(m->away_id, aid[i]);
+        m->home_score = 1;
+        m->away_score = 0;
+        m->state = SC_STATE_LIVE;
+        strcpy(m->detail, "27'");
+        m->minute = 27;
+
+        sc_view_t v;
+        memset(&v, 0, sizeof(v));
+        v.board = &b;
+        v.tz_offset_sec = 8 * 3600;
+        v.now_epoch = 19 * 3600;
+        v.network_online = true;
+        v.update_age_ms = 1000u;
+        v.guard_mode = SC_GUARD_NORMAL;
+        sc8_render(&c, &v);
+
+        char name[16];
+        snprintf(name, sizeof(name), "mark_%d", i);
+        dump_fb(name, fb);
+    }
+    free(fb);
+}
+
 static void test_shift_and_dim(void)
 {
-    sc_font_init();
+    /* sc_font_init() belonged to the cfont chain, which 1.1.0 dropped in favour
+     * of the 8-bit lattice text in score8_board.c. Nothing to initialise now. */
     sc_board_t b;
     fill_board(&b);
 
@@ -267,7 +323,17 @@ static void test_shift_and_dim(void)
     v.guard_mode = SC_GUARD_DIM;
     sc8_render(&ca, &v);
     const long bright_dim = brightness(fb_a);
-    assert(bright_dim < bright_normal / 2);
+    /* DIM swaps to the short information page, which is dark by composition. */
+    assert(bright_dim < bright_normal);
+
+    /* SAVER is the night face: the board's roof, cabinet, dial, pitch and
+     * badges are all gone and the panel is mostly unlit, so the sum has to fall
+     * far below the live board -- a saver that merely looks "a bit dimmer" is
+     * still a full-screen static picture and still burns in. */
+    v.guard_mode = SC_GUARD_SAVER;
+    sc8_render(&ca, &v);
+    const long bright_saver = brightness(fb_a);
+    assert(bright_saver < bright_normal / 3);
 
     /* Nothing in the normal composition may be pure white: a 100 % white
      * field is the fastest way to burn this panel. */
@@ -303,6 +369,13 @@ static void test_shift_and_dim(void)
     v.goal_minute = 67;
     sc8_render(&ca, &v);
     dump_fb("09_red", fb_a);
+
+    /* A penalty that did not go in: no scoreline change, so the picture has to
+     * carry the news on its own. */
+    v.goal_kind = SC_EV_MISS;
+    v.goal_minute = 34;
+    sc8_render(&ca, &v);
+    dump_fb("09b_miss", fb_a);
 
     /* Three at once: eight clubs can only ever make four fixtures, and three
      * does happen when the European slots stack. */
@@ -345,6 +418,7 @@ static void test_app_flow(void)
     char *live = load("espn_esp1_live.json");
     char *goal = load("espn_esp1_goal.json");
     char *empty = load("espn_empty.json");
+    char *pre = load("espn_esp1_pre.json");
 
     sc_app_test_set_now(0u);
     assert(sc_app_start());
@@ -372,20 +446,35 @@ static void test_app_flow(void)
     sc_app_frame(6000u);
     assert(sc_alert_count() == 1);
 
-    /* A live match keeps the card legible: the guard walks to DIM and stops
-     * there, because collapsing the score would defeat the whole product. */
+    /* A live match keeps the card legible: the panel may dim, and once the
+     * room goes quiet it drops to the low-brightness saver, which still
+     * carries the score, the minute and the half. */
     sc_app_test_set_now(70000u);
     sc_app_frame(70000u);
     assert(sc_app_guard_mode() == SC_GUARD_DIM);
     dump_app("03_dim");
 
-    sc_app_test_set_now(200000u);
-    sc_app_frame(200000u);
-    assert(sc_app_guard_mode() == SC_GUARD_DIM);
+    /* Same live match, still fresh: idle has passed the saver threshold, so
+     * the room gets the low-brightness face -- and it has to carry the score,
+     * the minute and the half, not a frozen 0:0. */
+    sc_app_test_set_now(185000u);
+    sc_app_ingest_at(1, goal, strlen(goal), 185000u);
+    sc_app_frame(185000u);
+    assert(sc_app_guard_mode() == SC_GUARD_SAVER);
+    dump_app("04_saver");
+
+    /* Three frames of the same saver, four seconds apart, to show the drift:
+     * the whole picture has to be in a different place each time. */
+    sc_app_test_set_now(216000u);
+    sc_app_frame(216000u);
+    dump_app("04b_saver");
+    sc_app_test_set_now(247000u);
+    sc_app_frame(247000u);
+    dump_app("04c_saver");
 
     sc_app_test_set_now(700000u);
     sc_app_frame(700000u);
-    assert(sc_app_guard_mode() == SC_GUARD_DIM);
+    assert(sc_app_guard_mode() == SC_GUARD_SAVER);
 
     /* The match ends and the board empties; only then may the saver run. */
     sc_app_test_set_now(701000u);
@@ -398,12 +487,20 @@ static void test_app_flow(void)
     sc_app_test_set_now(882000u);
     sc_app_frame(882000u);
     assert(sc_app_guard_mode() == SC_GUARD_SAVER);
-    dump_app("04_saver");
+    dump_app("11_saver_idle");
 
     sc_app_test_set_now(1302000u);
     sc_app_frame(1302000u);
     assert(sc_app_guard_mode() == SC_GUARD_DEEP);
     dump_app("05_deep");
+
+    /* Half an hour before kickoff the cabinet announces the fixture instead of
+     * printing a 0:0 for a match that has not started. */
+    sc_app_test_set_now(1303000u);
+    assert(sc_app_tap(240, 240));
+    sc_app_ingest_at(1, pre, strlen(pre), 1303000u);
+    sc_app_frame(1303000u);
+    dump_app("12_pre");
 
     sc_app_stop();
     sc_app_deinit();
@@ -411,11 +508,13 @@ static void test_app_flow(void)
     free(live);
     free(goal);
     free(empty);
+    free(pre);
 }
 
 int main(void)
 {
     test_shift_and_dim();
+    test_league_marks();
     test_app_flow();
     printf("score_view: ok\n");
     return 0;
