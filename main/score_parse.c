@@ -467,10 +467,13 @@ int sc_parse_league(const char *json, size_t len, uint8_t league_idx,
         for (int i = 0; i < 2; ++i) {
             if (!teams[i].seen) continue;
             /* The eight clubs the owner asked for are always shown by their
-             * Chinese name, whatever ESPN calls them. */
+             * Chinese name, whatever ESPN calls them; rivals get the Chinese
+             * name from the table and only fall back to English if the club is
+             * not in it -- an ESPN code like "DEP" is unreadable on the panel. */
             const int idx = sc_team_index_by_id(teams[i].id);
-            const char *abbr = idx >= 0 ? sc_teams()[idx].abbr : teams[i].abbr;
-            const char *name = idx >= 0 ? sc_teams()[idx].name : teams[i].name;
+            const char *zh = idx >= 0 ? NULL : sc_team_zh_name(teams[i].id);
+            const char *abbr = idx >= 0 ? sc_teams()[idx].abbr : (zh ? zh : teams[i].abbr);
+            const char *name = idx >= 0 ? sc_teams()[idx].name : (zh ? zh : teams[i].name);
             if (teams[i].home) {
                 copy_trunc(m.home_abbr, sizeof(m.home_abbr), abbr);
                 copy_trunc(m.home_name, sizeof(m.home_name), name);

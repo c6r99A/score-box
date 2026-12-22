@@ -23,6 +23,65 @@ static const char *const k_league_tags[SC_LEAGUE_COUNT] = {
 const sc_team_t *sc_teams(void) { return k_teams; }
 int sc_team_count(void) { return SC_TEAM_COUNT; }
 
+/* Rivals of the eight clubs above, in the four leagues the owner follows plus
+ * the Champions-League sides from other countries. Chinese is the whole point:
+ * an ESPN three-letter code ("DEP", "BMG") reads as noise on a 480 px circle,
+ * and "拉科鲁尼亚" fits in 15 bytes. Every id here is the one ESPN actually
+ * returns, verified against the current scoreboard feed, so a match never falls
+ * back to English. Kept in .rodata (flash), not RAM. */
+typedef struct {
+    const char *espn_id;
+    const char *zh;
+} sc_zh_t;
+
+static const sc_zh_t k_zh[] = {
+    /* Premier League */
+    { "362", "维拉" },     { "349", "伯恩茅斯" }, { "337", "布伦特" },
+    { "331", "布莱顿" },   { "388", "考文垂" },   { "384", "水晶宫" },
+    { "368", "埃弗顿" },   { "370", "富勒姆" },   { "306", "赫尔城" },
+    { "373", "伊普斯" },   { "357", "利兹联" },   { "360", "曼联" },
+    { "361", "纽卡" },     { "393", "森林" },     { "366", "桑德兰" },
+    { "367", "热刺" },
+    /* La Liga */
+    { "96", "阿拉维斯" },  { "93", "毕尔巴鄂" }, { "1068", "马竞" },
+    { "244", "贝蒂斯" },   { "85", "塞尔塔" },   { "90", "拉科" },
+    { "3751", "埃尔切" },  { "88", "西班牙人" }, { "243", "塞维利亚" },
+    { "2922", "赫塔费" },  { "1538", "莱万特" }, { "99", "马拉加" },
+    { "97", "奥萨苏纳" },  { "87", "桑坦德" },   { "101", "巴列卡" },
+    { "89", "皇社" },      { "94", "瓦伦" },     { "102", "比利亚" },
+    /* Ligue 1 */
+    { "7868", "昂热" },    { "172", "欧塞尔" },  { "6997", "布雷斯特" },
+    { "3236", "勒阿弗尔" }, { "2697", "勒芒" },  { "175", "朗斯" },
+    { "166", "里尔" },     { "273", "洛里昂" },  { "167", "里昂" },
+    { "176", "马赛" },     { "174", "摩纳哥" },  { "2502", "尼斯" },
+    { "169", "雷恩" },     { "180", "斯堡" },    { "179", "图卢兹" },
+    { "170", "特鲁瓦" },
+    /* Bundesliga */
+    { "122", "科隆" },     { "268", "门兴" },    { "124", "多特" },
+    { "3841", "奥格斯堡" }, { "598", "柏林联" }, { "125", "法兰克福" },
+    { "126", "弗赖堡" },   { "127", "汉堡" },    { "131", "勒沃" },
+    { "2950", "美因茨" },  { "11420", "莱比锡" }, { "3307", "帕德博恩" },
+    { "133", "沙尔克" },   { "134", "斯图加特" }, { "10388", "埃尔弗" },
+    { "7911", "霍芬海姆" }, { "137", "不莱梅" },
+    /* Champions League, clubs outside the four leagues above */
+    { "887", "AEK" },      { "104", "罗马" },    { "2980", "博多" },
+    { "570", "布鲁日" },   { "2572", "科莫" },   { "437", "波尔图" },
+    { "436", "费内巴切" }, { "142", "费耶诺德" }, { "432", "加拉" },
+    { "110", "国米" },     { "4411", "林茨" },   { "114", "那不勒斯" },
+    { "148", "埃因霍温" }, { "21922", "沙巴巴库" }, { "493", "矿工" },
+    { "494", "斯拉维亚" }, { "521", "布拉迪" },  { "2250", "葡体" },
+    { "510", "维京" },
+};
+
+const char *sc_team_zh_name(const char *espn_id)
+{
+    if (!espn_id || !espn_id[0]) return NULL;
+    for (size_t i = 0; i < sizeof(k_zh) / sizeof(k_zh[0]); ++i) {
+        if (strcmp(k_zh[i].espn_id, espn_id) == 0) return k_zh[i].zh;
+    }
+    return NULL;
+}
+
 int sc_team_index_by_id(const char *espn_id)
 {
     if (!espn_id) return -1;
@@ -65,18 +124,28 @@ static bool match_before(const sc_match_t *a, const sc_match_t *b)
 static void recompute_live(sc_board_t *b)
 {
     uint8_t mask = 0;
+    /* Defensive clamp: a corrupted count used to send this loop straight past
+     * the end of b->m and fault. The real fix is the stack fix upstream, but a
+     * count can never legitimately exceed the array, so never trust it. */
+    if (b->count > SC_MAX_MATCHES) b->count = SC_MAX_MATCHES;
     for (int i = 0; i < b->count; ++i) {
-        if (b->m[i].state == SC_STATE_LIVE) mask |= (uint8_t)(1u << b->m[i].league_idx);
+        const uint8_t li = b->m[i].league_idx;
+        if (b->m[i].state == SC_STATE_LIVE && li < 32) mask |= (uint8_t)(1u << li);
     }
     b->live_mask = mask;
 }
+
+/* Three kilobytes of match records: kept out of the caller's stack, where it
+ * shared an 8 KB task with the network buffer and overflowed it. The board is
+ * single-writer (the poller), so one scratch copy is enough. */
+static sc_match_t s_merge_buf[SC_MAX_MATCHES];
 
 void sc_board_merge_league(sc_board_t *b, uint8_t league_idx,
                            const sc_match_t *list, int count, uint32_t now_ms)
 {
     if (!b || league_idx >= SC_LEAGUE_COUNT) return;
 
-    sc_match_t merged[SC_MAX_MATCHES];
+    sc_match_t *merged = s_merge_buf;
     int n = 0;
     for (int i = 0; i < b->count && n < SC_MAX_MATCHES; ++i) {
         if (b->m[i].league_idx != league_idx) merged[n++] = b->m[i];
@@ -262,6 +331,13 @@ void sc_guard_touch(sc_guard_t *g, uint32_t now_ms)
     }
 }
 
+void sc_guard_hold(sc_guard_t *g, uint32_t now_ms, uint32_t hold_ms)
+{
+    if (!g) return;
+    g->hold_until_ms = now_ms + hold_ms;
+    sc_guard_touch(g, now_ms);
+}
+
 void sc_guard_set_busy(sc_guard_t *g, bool busy)
 {
     if (g) g->busy = busy;
@@ -279,6 +355,13 @@ uint8_t sc_guard_update(sc_guard_t *g, uint32_t now_ms)
 
     /* A live match keeps the full score card: only the dim step is allowed. */
     if (g->busy && mode > SC_GUARD_DIM) mode = SC_GUARD_DIM;
+
+    /* A goal outranks the idle ladder: the panel comes all the way back on. */
+    if (g->hold_until_ms && (int32_t)(now_ms - g->hold_until_ms) < 0) {
+        mode = SC_GUARD_NORMAL;
+    } else if (g->hold_until_ms) {
+        g->hold_until_ms = 0;
+    }
 
     if (mode != g->mode) {
         g->mode = mode;

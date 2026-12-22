@@ -26,6 +26,24 @@ extern "C" {
 
 void sc8_render(mosaico_canvas_t *c, const sc_view_t *v);
 
+/* One match, drawn as a stadium cabinet on the finer 2 px lattice.
+ * Kept separate from sc8_render because a 44-cell crest and a 60-cell digit
+ * cannot be expressed at 4 px without turning to porridge; the rest of the
+ * product keeps its cheaper 120-cell grid. */
+void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m);
+
+/* The screensaver: the same cabinet with the panel switched off. */
+void sc8_board_saver(mosaico_canvas_t *c, const sc_view_t *v);
+
+/* Dot-matrix text, in physical pixels. The multi-match and standby faces use
+ * these instead of the 4-bit cfont: that path needed `mb_fonts_data.c` plus the
+ * 3.6 MB system font partition to draw half a dozen team names.
+ *   cells = glyph box height in 2 px cells (9 -> 18 px, 15 -> 30 px)
+ *   align = 0 left, 1 centre (px is the centre line), 2 right (px is the edge) */
+int  sc8_text_width(const char *s, int cells);
+void sc8_text(mosaico_canvas_t *c, int px, int py, const char *s, int cells,
+              int align, uint16_t col);
+
 #ifdef __cplusplus
 }
 #endif

@@ -5,6 +5,7 @@
  * stubs so the same app code links in the simulator tests. */
 #include "score_net.h"
 #include "score_model.h"
+#include "crest_embedded.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -210,12 +211,15 @@ bool sc_net_start(void)
         ESP_LOGW(SC_NET_TAG, "no PSRAM scratch buffer, poller disabled");
         return false;
     }
-    if (xTaskCreate(net_task, "score_net", 8192, NULL, 4, &s_task) != pdPASS) {
+    /* 24 KB. Review found the 8 KB build dying with a Stack protection fault
+     * inside this task while it parsed the ESPN JSON; TLS handshake alone
+     * already eats most of 8. Keep a wide margin instead of guessing. */
+    if (xTaskCreate(net_task, "score_net", 24576, NULL, 4, &s_task) != pdPASS) {
         s_task = NULL;
         return false;
     }
     if (!s_crest_task) {
-        (void)xTaskCreate(crest_task, "score_crest", 6144, NULL, 2, &s_crest_task);
+        (void)xTaskCreate(crest_task, "score_crest", 12288, NULL, 2, &s_crest_task);
     }
     return true;
 }
@@ -349,11 +353,19 @@ const uint16_t *sc_crest_get(const char *espn_id)
         s_crest_age[i] = ++s_crest_clock;
         return s_crest_px[i];
     }
+    /* The eight followed clubs are in flash: paint them on the first frame
+     * instead of queueing eight round trips behind a 400 ms gap. */
+    const uint16_t *builtin = sc_crest_builtin_lookup(espn_id);
+    if (builtin) return builtin;
     crest_enqueue(espn_id);
     return NULL;
 }
 
-void sc_crest_request(const char *espn_id) { crest_enqueue(espn_id); }
+void sc_crest_request(const char *espn_id)
+{
+    if (sc_crest_builtin_lookup(espn_id)) return;
+    crest_enqueue(espn_id);
+}
 
 void sc_crest_step(void)
 {

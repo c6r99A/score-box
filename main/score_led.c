@@ -144,7 +144,19 @@ void sc_led_tick(uint32_t now_ms)
     if (chasing) {
         const uint8_t *dim = (s_goal_side == 0) ? HOME_RGB : AWAY_RGB;
         const uint8_t *hot = (s_goal_side == 0) ? HOME_HOT : AWAY_HOT;
-        const unsigned head = ((now_ms - s_goal_start) / 110u) % LED_COUNT;
+        const uint32_t gt = now_ms - s_goal_start;
+        if (gt < 200u) {
+            /* The strike itself: every lamp at full drive for 200 ms, so the
+             * goal is unmissable even from across the room. */
+            for (unsigned i = 0; i < LED_COUNT; ++i) {
+                s_rgb[i][0] = hot[0];
+                s_rgb[i][1] = hot[1];
+                s_rgb[i][2] = hot[2];
+            }
+            paint();
+            return;
+        }
+        const unsigned head = ((gt - 200u) / 110u) % LED_COUNT;
         for (unsigned i = 0; i < LED_COUNT; ++i) {
             const bool on = (i == head) || ((i + LED_COUNT - 1) % LED_COUNT == head);
             const uint8_t *c = on ? hot : dim;

@@ -13,7 +13,7 @@
  * AMOLED in.
  */
 #include "score_render.h"
-#include "score_font.h"
+#include "score8_render.h"
 #include "score_net.h"
 
 #include <stdio.h>
@@ -139,8 +139,7 @@ static void draw_crest(mosaico_canvas_t *c, const char *id, const char *abbr,
         return;
     }
     mosaico_gfx_fill_circle(c, (float)cx, (float)cy, (float)(size / 2), SC_C_LINE, 140);
-    sc_font_draw_aligned(c, SC_FONT_SM, cx - size / 2, cy - 9, size,
-                         MOSAICO_ALIGN_CENTER, abbr, SC_C_MUTED, 180);
+    sc8_text(c, cx - size / 2+size/2, cy - 9, abbr, 9, 1, SC_C_MUTED);
 }
 
 static void draw_crests(mosaico_canvas_t *c, int x0, int y0)
@@ -160,17 +159,16 @@ static void draw_crests(mosaico_canvas_t *c, int x0, int y0)
 static void draw_team_at(mosaico_canvas_t *c, const char *id, const char *abbr,
                          const char *name, int start, int cy, int crest, int gap)
 {
-    int name_w = sc_font_measure(SC_FONT_LG, name);
+    int name_w = sc8_text_width(name, 15);
     if (name_w < 1) name_w = 1;
     draw_crest(c, id, abbr, start + crest / 2, cy, crest);
     const int top = cy - 15;
-    sc_font_draw_aligned(c, SC_FONT_LG, start + crest + gap, top, name_w + 24,
-                         MOSAICO_ALIGN_LEFT, name, SC_C_TEXT, 250);
+    sc8_text(c, start + crest + gap, top, name, 15, 0, SC_C_TEXT);
 }
 
 static int team_block_width(const char *name, int crest, int gap)
 {
-    int name_w = sc_font_measure(SC_FONT_LG, name);
+    int name_w = sc8_text_width(name, 15);
     if (name_w < 1) name_w = 1;
     return crest + gap + name_w;
 }
@@ -182,8 +180,7 @@ static void draw_idle(mosaico_canvas_t *c, const sc_view_t *v, int x0, int y0)
     char buf2[96];
 
     clock_text(v->now_epoch, v->tz_offset_sec, buf, sizeof(buf));
-    sc_font_draw_aligned(c, SC_FONT_HERO, x0 + 60, y0 + 132, SC_LCD_W - 120,
-                         MOSAICO_ALIGN_CENTER, buf, SC_C_TEXT, 205);
+    sc8_text(c, x0 + 60+SC_LCD_W - 120/2, y0 + 132, buf, 20, 1, SC_C_TEXT);
 
     /* The nearest upcoming match becomes the subtitle of the saver. */
     const sc_match_t *next = NULL;
@@ -198,23 +195,17 @@ static void draw_idle(mosaico_canvas_t *c, const sc_view_t *v, int x0, int y0)
 
     if (next) {
         snprintf(buf2, sizeof(buf2), "%s  vs  %s", next->home_abbr, next->away_abbr);
-        sc_font_draw_aligned(c, SC_FONT_LG, x0 + 40, y0 + 236, SC_LCD_W - 80,
-                             MOSAICO_ALIGN_CENTER, buf2, SC_C_TEXT, 220);
+        sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 236, buf2, 15, 1, SC_C_TEXT);
         clock_text(next->start_epoch, v->tz_offset_sec, buf, sizeof(buf));
         int64_t left = next->start_epoch - v->now_epoch;
         char cd[32];
         countdown_text(left, cd, sizeof(cd));
         snprintf(buf2, sizeof(buf2), "%s 开球 · %s", buf, cd);
-        sc_font_draw_aligned(c, SC_FONT_SM, x0 + 40, y0 + 278, SC_LCD_W - 80,
-                             MOSAICO_ALIGN_CENTER, buf2, SC_C_ACCENT, 210);
+        sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 278, buf2, 9, 1, SC_C_ACCENT);
     } else {
-        sc_font_draw_aligned(c, SC_FONT_LG, x0 + 40, y0 + 240, SC_LCD_W - 80,
-                             MOSAICO_ALIGN_CENTER, "待命中", SC_C_MUTED, 200);
-        sc_font_draw_aligned(c, SC_FONT_SM, x0 + 40, y0 + 280, SC_LCD_W - 80,
-                             MOSAICO_ALIGN_CENTER,
-                             v->network_online ? "盯着 8 支球队，开赛自动亮起"
-                                               : "网络断开，正在重连",
-                             v->network_online ? SC_C_MUTED : SC_C_GOAL, 190);
+        sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 240, "待命中", 15, 1, SC_C_MUTED);
+        sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 280, v->network_online ? "盯着 8 支球队，开赛自动亮起"
+                                               : "网络断开，正在重连", 9, 1, v->network_online ? SC_C_MUTED : SC_C_GOAL);
     }
 
     draw_crests(c, x0, y0);
@@ -229,12 +220,10 @@ static void draw_single(mosaico_canvas_t *c, const sc_view_t *v,
     char score[16];
     const int w = SC_LCD_W - 120;
 
-    sc_font_draw_aligned(c, SC_FONT_SM, x0 + 60, y0 + 84, w, MOSAICO_ALIGN_CENTER,
-                         m->league_tag, SC_C_ACCENT, 210);
+    sc8_text(c, x0 + 60+w/2, y0 + 84, m->league_tag, 9, 1, SC_C_ACCENT);
 
     const char *st = status_text(m, v->tz_offset_sec, buf, sizeof(buf));
-    sc_font_draw_aligned(c, SC_FONT_SM, x0 + 60, y0 + 112, w, MOSAICO_ALIGN_CENTER,
-                         st, status_color(m), 255);
+    sc8_text(c, x0 + 60+w/2, y0 + 112, st, 9, 1, status_color(m));
 
     const int bw_h = team_block_width(m->home_name, 64, 12);
     const int bw_a = team_block_width(m->away_name, 64, 12);
@@ -245,9 +234,7 @@ static void draw_single(mosaico_canvas_t *c, const sc_view_t *v,
     draw_team_at(c, m->home_id, m->home_abbr, m->home_name, start, y0 + 158, 64, 12);
 
     snprintf(score, sizeof(score), "%d - %d", (int)m->home_score, (int)m->away_score);
-    sc_font_draw_aligned(c, SC_FONT_HERO, x0 + 40, y0 + 200, SC_LCD_W - 80,
-                         MOSAICO_ALIGN_CENTER, score,
-                         m->state == SC_STATE_LIVE ? SC_C_TEXT : SC_C_MUTED, 255);
+    sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 200, score, 20, 1, m->state == SC_STATE_LIVE ? SC_C_TEXT : SC_C_MUTED);
 
     draw_team_at(c, m->away_id, m->away_abbr, m->away_name, start, y0 + 318, 64, 12);
 
@@ -268,10 +255,9 @@ static void draw_dual_card(mosaico_canvas_t *c, const sc_view_t *v,
 
     mosaico_gfx_fill_round_rect(c, x, y, w, h, 22, SC_C_CARD);
 
-    sc_font_draw(c, SC_FONT_SM, x + 20, y + 10, m->league_tag, SC_C_ACCENT, 200);
+    sc8_text(c, x + 20, y + 10, m->league_tag, 9, 0, SC_C_ACCENT);
     const char *st = status_text(m, v->tz_offset_sec, buf, sizeof(buf));
-    sc_font_draw_aligned(c, SC_FONT_SM, x + w - 128, y + 10, 108,
-                         MOSAICO_ALIGN_RIGHT, st, status_color(m), 255);
+    sc8_text(c, x + w - 128+108/2, y + 10, st, 9, 2, status_color(m));
 
     /* One team per row, score flushed right — the layout people already read
      * on every other scores app, and the only one that fits Chinese names. */
@@ -282,14 +268,10 @@ static void draw_dual_card(mosaico_canvas_t *c, const sc_view_t *v,
         const int cy = y + head + row_h / 2 + i * row_h;
         draw_crest(c, home ? m->home_id : m->away_id,
                    home ? m->home_abbr : m->away_abbr, x + 36, cy, 36);
-        sc_font_draw_aligned(c, SC_FONT_LG, x + 60, cy - 15, w - 132,
-                             MOSAICO_ALIGN_LEFT,
-                             home ? m->home_name : m->away_name, SC_C_TEXT, 250);
+        sc8_text(c, x + 60, cy - 15, home ? m->home_name : m->away_name, 15, 0, SC_C_TEXT);
         snprintf(num, sizeof(num), "%d",
                  (int)(home ? m->home_score : m->away_score));
-        sc_font_draw_aligned(c, SC_FONT_LG, x + w - 58, cy - 15, 38,
-                             MOSAICO_ALIGN_RIGHT, num,
-                             m->state == SC_STATE_LIVE ? SC_C_TEXT : SC_C_MUTED, 255);
+        sc8_text(c, x + w - 58+38/2, cy - 15, num, 15, 2, m->state == SC_STATE_LIVE ? SC_C_TEXT : SC_C_MUTED);
     }
 }
 
@@ -316,18 +298,14 @@ static void draw_goal(mosaico_canvas_t *c, const sc_view_t *v, int x0, int y0)
     /* Who scored, at a glance: the badge leads, the words follow. */
     draw_crest(c, v->goal_team_id, "", x0 + SC_CX, y0 + 146, 88);
 
-    sc_font_draw_aligned(c, SC_FONT_HERO, x0 + 40, y0 + 200, SC_LCD_W - 80,
-                         MOSAICO_ALIGN_CENTER, "进球！", SC_C_GOAL, 255);
+    sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 200, "进球！", 20, 1, SC_C_GOAL);
 
-    sc_font_draw_aligned(c, SC_FONT_LG, x0 + 40, y0 + 292, SC_LCD_W - 80,
-                         MOSAICO_ALIGN_CENTER, v->goal_team, SC_C_TEXT, 255);
+    sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 292, v->goal_team, 15, 1, SC_C_TEXT);
 
     snprintf(score, sizeof(score), "%d - %d", (int)v->goal_home, (int)v->goal_away);
-    sc_font_draw_aligned(c, SC_FONT_DIGIT, x0 + 40, y0 + 330, SC_LCD_W - 80,
-                         MOSAICO_ALIGN_CENTER, score, SC_C_TEXT, 255);
+    sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 330, score, 24, 1, SC_C_TEXT);
 
-    sc_font_draw_aligned(c, SC_FONT_SM, x0 + 40, y0 + 392, SC_LCD_W - 80,
-                         MOSAICO_ALIGN_CENTER, "继续盯着", SC_C_MUTED, 200);
+    sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 392, "继续盯着", 9, 1, SC_C_MUTED);
 }
 
 /* ---- guard faces ------------------------------------------------------- */
@@ -345,15 +323,12 @@ static void draw_saver_face(mosaico_canvas_t *c, const sc_view_t *v, int x0, int
                  (int)live->away_score);
         char names[48];
         snprintf(names, sizeof(names), "%s  %s", live->home_abbr, live->away_abbr);
-        sc_font_draw_aligned(c, SC_FONT_BODY, x0 + 40, y0 + 196, SC_LCD_W - 80,
-                             MOSAICO_ALIGN_CENTER, names, SC_C_MUTED, 200);
-        sc_font_draw_aligned(c, SC_FONT_HERO, x0 + 20, y0 + 224, SC_LCD_W - 40,
-                             MOSAICO_ALIGN_CENTER, score, SC_C_TEXT, 220);
+        sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 196, names, 12, 1, SC_C_MUTED);
+        sc8_text(c, x0 + 20+SC_LCD_W - 40/2, y0 + 224, score, 20, 1, SC_C_TEXT);
     } else {
         char buf[16];
         clock_text(v->now_epoch, v->tz_offset_sec, buf, sizeof(buf));
-        sc_font_draw_aligned(c, SC_FONT_HERO, x0 + 60, y0 + 190, SC_LCD_W - 120,
-                             MOSAICO_ALIGN_CENTER, buf, SC_C_MUTED, 190);
+        sc8_text(c, x0 + 60+SC_LCD_W - 120/2, y0 + 190, buf, 20, 1, SC_C_MUTED);
     }
 }
 
@@ -407,8 +382,7 @@ void sc_render(mosaico_canvas_t *c, const sc_view_t *v)
     if (!v->network_online) warn = "断网";
     else if (v->data_stale) warn = "数据滞后";
     if (warn) {
-        sc_font_draw_aligned(c, SC_FONT_SM, x0 + 40, y0 + 44, SC_LCD_W - 80,
-                             MOSAICO_ALIGN_CENTER, warn, SC_C_GOAL, 200);
+        sc8_text(c, x0 + 40+SC_LCD_W - 80/2, y0 + 44, warn, 9, 1, SC_C_GOAL);
     }
 
     if (v->guard_mode == SC_GUARD_DIM) {

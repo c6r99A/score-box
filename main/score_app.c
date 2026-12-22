@@ -8,7 +8,7 @@
 
 #include "mosaico_runtime.h"
 #include "score_alert.h"
-#include "score_font.h"
+
 #include "score_led.h"
 #include "score_model.h"
 #include "score_net.h"
@@ -67,6 +67,7 @@ static uint32_t s_last_sig;
 
 /* Goal takeover state. */
 static uint32_t s_goal_until;
+static uint32_t s_goal_start;
 static char s_goal_team[SC_NAME_CAP];
 static char s_goal_team_id[SC_ID_CAP];
 static int16_t s_goal_home;
@@ -186,19 +187,67 @@ static void goal_push(const sc_goal_t *g)
     atomic_store_explicit(&s_goal_w, w + 1u, memory_order_release);
 }
 
+/* The poller is the only producer of these two, so they live in .bss instead of
+ * on the task stack. They used to be locals: 12 sc_match_t plus a whole board
+ * copy is ~6 KB, and the net task only has 8 KB -- the stack ran off its end,
+ * the writer's count went garbage and the board was read past its end. */
+static sc_match_t s_ingest_list[SC_MAX_MATCHES];
+static sc_board_t s_prev_board;
+
+/* ESPN's league board still lists last month's fixtures. On a 480 px panel
+ * every row has to be something worth acting on tonight: a live match, a
+ * kickoff inside the next 36 hours, or a final that ended in the last two
+ * hours (the goal takeover needs the scoreline to survive the whistle).
+ * Everything older is dropped before it can reach the board. */
+#define SC_PRE_WINDOW_S   (36 * 3600)
+#define SC_FINAL_WINDOW_S (2 * 3600 + 900)
+
+static int trim_relevant(sc_match_t *list, int n)
+{
+    const int64_t now = now_epoch();
+    int w = 0;
+    for (int i = 0; i < n; ++i) {
+        const sc_match_t *m = &list[i];
+        bool keep;
+        if (m->state == SC_STATE_LIVE) {
+            keep = true;
+        } else if (m->state == SC_STATE_PRE) {
+            if (now <= 0 || m->start_epoch <= 0) {
+                /* No clock to judge the window with: the feed's own state is
+                 * the only truth, and a pre-match row will turn live by
+                 * itself. */
+                keep = true;
+            } else {
+                const int64_t delta = m->start_epoch - now;
+                keep = (delta <= SC_PRE_WINDOW_S) && (delta > -1800);
+            }
+        } else {
+            /* Finished. The scoreline is history and this panel is a live
+             * reminder, so a final is dropped the moment the whistle goes --
+             * no FT row, no last month's 2:4 on the screen. */
+            keep = false;
+        }
+        if (keep) {
+            if (w != i) list[w] = list[i];
+            ++w;
+        }
+    }
+    return w;
+}
+
 void sc_app_ingest_at(uint8_t league_idx, const char *json, size_t len, uint32_t now_ms)
 {
     if (league_idx >= SC_LEAGUE_COUNT || !json || len == 0) return;
 
-    sc_match_t list[SC_MAX_MATCHES];
-    const int n = sc_parse_league(json, len, league_idx, list, SC_MAX_MATCHES);
+    int n = sc_parse_league(json, len, league_idx, s_ingest_list, SC_MAX_MATCHES);
+    n = trim_relevant(s_ingest_list, n);
 
-    sc_board_t prev = s_writer;
-    sc_board_merge_league(&s_writer, league_idx, list, n, now_ms);
+    s_prev_board = s_writer;
+    sc_board_merge_league(&s_writer, league_idx, s_ingest_list, n, now_ms);
     board_publish(&s_writer);
 
     sc_goal_t goals[4];
-    const int found = sc_detect_goals(&prev, &s_writer, goals, 4);
+    const int found = sc_detect_goals(&s_prev_board, &s_writer, goals, 4);
     for (int i = 0; i < found; ++i) goal_push(&goals[i]);
 
     if (found > 0) kick_render();
@@ -232,11 +281,37 @@ static uint32_t poller_ingest(uint8_t league_idx, const char *json, size_t len)
 
 static void track_finals(uint32_t now_ms, const sc_board_t *b)
 {
+    /* The board is a live reminder, not a results page. Three rules, in order:
+     * a finished match is never shown; while anything is live only the live
+     * matches are shown; with nothing live the screen keeps the single next
+     * kickoff instead of a schedule. */
     uint32_t mask = 0;
+    bool live = false;
+    for (int i = 0; i < b->count; ++i) {
+        if (b->m[i].state == SC_STATE_LIVE) { live = true; break; }
+    }
+
+    int next = -1;
+    if (!live) {
+        for (int i = 0; i < b->count; ++i) {
+            const sc_match_t *m = &b->m[i];
+            if (m->state != SC_STATE_PRE || m->start_epoch <= 0) continue;
+            if (next < 0 || m->start_epoch < b->m[next].start_epoch) next = i;
+        }
+    }
+
+    for (int i = 0; i < b->count; ++i) {
+        const sc_match_t *m = &b->m[i];
+        if (m->state == SC_STATE_FINAL) mask |= (uint32_t)(1u << i);
+        else if (live && m->state != SC_STATE_LIVE) mask |= (uint32_t)(1u << i);
+        else if (!live && next >= 0 && i != next) mask |= (uint32_t)(1u << i);
+    }
+
+    /* Completion bookkeeping is still kept: a final that has just blown is
+     * exactly when the takeover state must not be re-armed by the poller. */
     for (int i = 0; i < b->count; ++i) {
         const sc_match_t *m = &b->m[i];
         if (m->state != SC_STATE_FINAL) continue;
-
         int slot = -1;
         for (int k = 0; k < SC_MAX_MATCHES; ++k) {
             if (s_final_id[k][0] && strcmp(s_final_id[k], m->id) == 0) { slot = k; break; }
@@ -251,7 +326,6 @@ static void track_finals(uint32_t now_ms, const sc_board_t *b)
             strncpy(s_final_id[slot], m->id, SC_ID_CAP - 1);
             s_final_at[slot] = now_ms;
         }
-        if (now_ms - s_final_at[slot] >= SC_FINAL_HOLD_MS) mask |= (uint32_t)(1u << i);
     }
     s_skip_mask = mask;
 }
@@ -349,6 +423,7 @@ static void render_now(uint32_t now_ms, uint8_t mode, bool goal_active)
         v.goal_away = s_goal_away;
         v.goal_kind = s_goal_kind;
         v.goal_minute = s_goal_minute;
+        v.goal_ms = (now_ms >= s_goal_start) ? now_ms - s_goal_start : 0u;
     }
     sc8_render(&s_canvas, &v);
 }
@@ -409,7 +484,6 @@ bool sc_app_start(void)
     atomic_store(&s_goal_r, 0u);
 
     mosaico_canvas_init(&s_canvas, s_fb, SC_LCD_W, SC_LCD_H);
-    sc_font_init();
 
     const uint32_t now = app_now_ms();
     sc_guard_init(&s_guard, now);
@@ -469,7 +543,6 @@ void sc_app_stop(void)
 void sc_app_deinit(void)
 {
     sc_app_stop();
-    sc_font_deinit();
     if (s_fb) {
 #ifdef ESP_PLATFORM
         heap_caps_free(s_fb);
@@ -500,9 +573,13 @@ static void drain_goals(uint32_t now_ms)
         s_goal_away = g.away_score;
         s_goal_kind = g.kind ? g.kind : SC_EV_GOAL;
         s_goal_minute = (g.minute > 0) ? (uint16_t)g.minute : 0;
+        s_goal_start = now_ms;
         s_goal_until = now_ms + SC_GOAL_TAKEOVER_MS;
         s_recheck_at = now_ms + SC_RECHECK_MS;
         sc_guard_touch(&s_guard, now_ms);
+        /* A goal must take the panel back from DIM/SAVER/DEEP, not merely dim
+         * it further: hold NORMAL for the whole takeover plus a beat. */
+        sc_guard_hold(&s_guard, now_ms, SC_GOAL_TAKEOVER_MS + 2000u);
 
         /* Which side scored: compare the payload against the board we painted
          * last frame. The strip's chase runs in the scorer's colour, so this

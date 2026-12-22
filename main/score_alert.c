@@ -25,10 +25,15 @@ int sc_alert_count(void) { return s_count; }
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "mosaico_board.h"
+#include "mosaico_board_product.h"
+#include "mosaico_ui_cue.h"
 
 #include <math.h>
 #include <string.h>
+
+static const char *TAG = "score_alert";
 
 static SemaphoreHandle_t s_sem;
 static TaskHandle_t s_task;
@@ -74,7 +79,20 @@ static void alert_task(void *arg)
     (void)arg;
     while (true) {
         if (xSemaphoreTake(s_sem, portMAX_DELAY) != pdTRUE) continue;
-        (void)mosaico_board_play_ui_cue_pcm(s_pcm, SC_ALERT_SAMPLES);
+        /* Three channels, all pulled on the same beat: the panel takes over,
+         * the strip chases, the motor fires, the board's lamp blinks, and the
+         * chime plays. Any one of them alone is easy to miss. */
+        (void)mosaico_board_product_indicator_set(
+                MOSAICO_BOARD_PRODUCT_INDICATOR_BLINK_FAST);
+        const esp_err_t err = mosaico_board_play_ui_cue_pcm(s_pcm, SC_ALERT_SAMPLES);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "goal chime failed (%s); using the system cue",
+                     esp_err_to_name(err));
+            mosaico_rt_ui_cue(MOSAICO_UI_CUE_CONFIRM);
+        }
+        vTaskDelay(pdMS_TO_TICKS(1800));
+        (void)mosaico_board_product_indicator_set(
+                MOSAICO_BOARD_PRODUCT_INDICATOR_OFF);
     }
 }
 

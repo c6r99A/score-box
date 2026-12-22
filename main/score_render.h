@@ -51,6 +51,9 @@ typedef struct {
      * 7 red card. Sourced from ESPN's competition details. */
     uint8_t goal_kind;
     uint16_t goal_minute;
+    /* Milliseconds since the takeover began: the goal face is a timed cartoon,
+     * so every frame needs to know where it is on the clock. */
+    uint32_t goal_ms;
 } sc_view_t;
 
 void sc_render(mosaico_canvas_t *c, const sc_view_t *v);

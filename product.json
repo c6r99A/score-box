@@ -7,7 +7,7 @@
   },
   "product": {
     "id": "score-box",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "name": {
       "zh": "比分盒",
       "en": "Score Box"
@@ -38,10 +38,9 @@
       "main/score_parse.c",
       "main/score_render.c",
       "main/score8_render.c",
+      "main/score8_board.c",
       "main/score8_cn_font.c",
       "main/score_led.c",
-      "main/score_font.c",
-      "main/gen/mb_fonts_data.c",
       "main/score_net.c",
       "main/score_alert.c"
     ],

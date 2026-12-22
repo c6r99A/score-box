@@ -22,11 +22,12 @@ extern "C" {
 #define SC_TEAM_COUNT 8
 
 #define SC_ID_CAP     24
-/* 16, not 8: the abbreviations are Chinese, so one club name is three bytes per
- * hanzi. "阿森纳" alone is nine bytes plus a terminator, and the old eight-byte
- * field silently ran off its end and ate the neighbouring name. */
-#define SC_ABBR_CAP   16
-#define SC_NAME_CAP   24
+/* Chinese is three bytes per hanzi, so these caps are byte counts, not glyph
+ * counts: 24 bytes holds seven hanzi ("比利亚雷亚尔" is six, 18 bytes) and 32
+ * holds ten for the long display name. The old 8-byte field ran off its end and
+ * ate the neighbouring name. */
+#define SC_ABBR_CAP   24
+#define SC_NAME_CAP   32
 #define SC_TAG_CAP    10
 #define SC_DETAIL_CAP 20
 
@@ -106,6 +107,10 @@ const sc_team_t *sc_teams(void);
 int sc_team_count(void);
 int sc_team_index_by_id(const char *espn_id);
 bool sc_team_tracked_id(const char *espn_id);
+/* Chinese name for a rival club (the eight tracked clubs use sc_teams()
+ * instead). NULL when the id is unknown, in which case the caller keeps the
+ * ESPN name rather than inventing one. */
+const char *sc_team_zh_name(const char *espn_id);
 
 const char *sc_league_tag(uint8_t league_idx);
 
@@ -151,6 +156,9 @@ typedef struct {
     uint32_t enter_ms;
     uint32_t last_shift_ms;
     uint32_t last_wash_ms;
+    /* While now < hold_until_ms the panel is forced back to NORMAL: a goal has
+     * to light the screen even if the board has been idle for ten minutes. */
+    uint32_t hold_until_ms;
     int16_t dx;
     int16_t dy;
     uint8_t mode;
@@ -162,6 +170,9 @@ typedef struct {
 
 void sc_guard_init(sc_guard_t *g, uint32_t now_ms);
 void sc_guard_touch(sc_guard_t *g, uint32_t now_ms);
+/* Wake the panel and keep it at NORMAL for hold_ms: used when a goal lands on
+ * an idle screen, which must not merely dim but actually take over. */
+void sc_guard_hold(sc_guard_t *g, uint32_t now_ms, uint32_t hold_ms);
 void sc_guard_set_busy(sc_guard_t *g, bool busy);
 /* Recompute mode and the pixel offset. Returns the new mode. */
 uint8_t sc_guard_update(sc_guard_t *g, uint32_t now_ms);
