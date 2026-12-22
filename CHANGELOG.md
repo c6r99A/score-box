@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.1 — 2026-12-22
+
+修复 ESP-Mosaico 社区实机审核复现的崩溃。
+
+- `score_net` 任务栈 **8 KiB → 24 KiB**。审核报告：该任务在拉取并处理 ESPN
+  比分 JSON 时发生 Stack protection fault，崩溃时栈指针已越出栈底，连续失败
+  后设备跳回 Vibe Mode。日志显示任务栈约 8184 字节。
+- `score_crest` 任务栈 **6 KiB → 12 KiB**，与队徽下载同一调用深度对齐。
+- 大缓冲区确认不占任务栈：192 KiB 抓取缓冲与 5.4 KiB 徽章缓冲走
+  `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)`。
+- 构建链修正：手工打包时 `ar rc` 曾写入 `C:\sb-build\libmain.a`，而链接脚本
+  读取 `esp-idf/main/libmain.a`，导致源码修改未进入固件。现已改为写入正确的
+  归档路径，并用 `objdump` 反汇编核实 `xTaskCreate` 的栈参数已生效。
+
 ## 1.1.0 — 2026-12-21
 
 - 整套画面改为 **8-bit 红白机风**：4px 网格（120×120 逻辑格）、点阵 5×7 拉丁
