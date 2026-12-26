@@ -297,6 +297,84 @@ static void mixed_center(mosaico_canvas_t *c, int gcx, int gy, const char *s, in
     mixed_text(c, gcx - w / 2, gy, s, sc, color);
 }
 
+/* ---- names that have to fit ---------------------------------------------
+ *
+ * Club names arrive from the network, so their length is not ours to promise:
+ * "利物浦" is three hanzi where the built-in eight needed two, and a temporary
+ * fixture may bring four ("巴黎圣日耳曼"). At sixteen cells a hanzi is 68 px, so
+ * three of them per side already fills the panel and four runs off it.
+ *
+ * The night face therefore draws its names at twelve cells -- 48 px, still a
+ * real bitmap glyph at 12x12 -- and clamps the block into the half of the panel
+ * it belongs to. A name that would leave the glass is pulled back in instead of
+ * being sliced, and a name too wide even for that half is truncated rather than
+ * allowed to write over its opponent. */
+static int cn_run_w(const char *s, int h)
+{
+    const int asc = (h >= 14) ? 2 : 1;
+    int w = 0;
+    for (const char *p = s; *p; ) {
+        if ((unsigned char)*p < 0x80) {
+            w += (*p == ' ') ? 3 * asc : 6 * asc;
+            ++p;
+        } else {
+            w += h + 1;
+            p += cn_step(p);
+        }
+    }
+    return w;
+}
+
+static int cn_run(mosaico_canvas_t *c, int gx, int gy, const char *s, int h, uint16_t col)
+{
+    const int asc = (h >= 14) ? 2 : 1;
+    int x = gx;
+    for (const char *p = s; *p; ) {
+        if ((unsigned char)*p < 0x80) {
+            if (*p == ' ') { x += 3 * asc; ++p; continue; }
+            x += g5_char(c, *p, x, gy, asc, col);
+            ++p;
+        } else {
+            x += cn_char(c, p, x, gy, h, col);
+            p += cn_step(p);
+        }
+    }
+    return x - gx;
+}
+
+/* Draw `s` centred on `gcx`, but never outside [x0, x1]. Returns the advance. */
+static int cn_center_in(mosaico_canvas_t *c, int gcx, int gy, const char *s, int h,
+                        uint16_t col, int x0, int x1)
+{
+    int w = cn_run_w(s, h);
+    const int room = x1 - x0;
+    const char *start = s;
+
+    /* Trim from the end while it still does not fit: a shorter name on screen
+     * beats half a glyph at the panel edge, and both beat writing into the
+     * other team's column. */
+    char buf[SC_ABBR_CAP];
+    if (w > room) {
+        size_t n = 0;
+        buf[0] = 0;
+        for (const char *p = s; *p && n + 1 < sizeof(buf); ) {
+            const int step = ((unsigned char)*p < 0x80) ? 1 : cn_step(p);
+            snprintf(buf, sizeof(buf), "%.*s", (int)(n + (size_t)step), s);
+            if (cn_run_w(buf, h) > room) break;
+            n += (size_t)step;
+            p += step;
+        }
+        start = buf;
+        w = cn_run_w(buf, h);
+    }
+
+    int cx = gcx;
+    if (cx - w / 2 < x0) cx = x0 + w / 2;
+    if (cx + w / 2 > x1) cx = x1 - w / 2;
+    if (w > room) cx = x0 + room / 2;
+    return cn_run(c, cx - w / 2, gy, start, h, col);
+}
+
 /* ---- crest, quantised to a handful of solid cells ------------------------ */
 
 /* ---- crest -------------------------------------------------------------- */
@@ -570,8 +648,8 @@ static void row_board(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t 
 
     crest_plate(c, ROW_COL_L, cy, ROW_CREST);
     crest_plate(c, ROW_COL_R, cy, ROW_CREST);
-    crest8(c, m->home_id, m->home_abbr, ROW_COL_L, cy, ROW_CREST);
-    crest8(c, m->away_id, m->away_abbr, ROW_COL_R, cy, ROW_CREST);
+    crest8(c, m->home_crest[0] ? m->home_crest : m->home_id, m->home_abbr, ROW_COL_L, cy, ROW_CREST);
+    crest8(c, m->away_crest[0] ? m->away_crest : m->away_id, m->away_abbr, ROW_COL_R, cy, ROW_CREST);
 
     {
         char sbuf[24];
@@ -630,8 +708,8 @@ static void face_triple(mosaico_canvas_t *c, const sc_view_t *v,
 
     crest_plate(c, ROW_COL_L, hcy, ROW_CREST);
     crest_plate(c, ROW_COL_R, hcy, ROW_CREST);
-    crest8(c, hero->home_id, hero->home_abbr, ROW_COL_L, hcy, ROW_CREST);
-    crest8(c, hero->away_id, hero->away_abbr, ROW_COL_R, hcy, ROW_CREST);
+    crest8(c, hero->home_crest[0] ? hero->home_crest : hero->home_id, hero->home_abbr, ROW_COL_L, hcy, ROW_CREST);
+    crest8(c, hero->away_crest[0] ? hero->away_crest : hero->away_id, hero->away_abbr, ROW_COL_R, hcy, ROW_CREST);
     {
         char sbuf[24];
         snprintf(sbuf, sizeof(sbuf), "%d:%d", (int)hero->home_score, (int)hero->away_score);
@@ -663,8 +741,8 @@ static void quad_cell(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t 
     cells_at(c, bx, by, bw, 1, C8_DARK);
     cells_at(c, bx, by + 23, bw, 1, C8_BG);
 
-    crest8(c, m->home_id, m->home_abbr, bx + 2, by + 3, 13);
-    crest8(c, m->away_id, m->away_abbr, bx + bw - 15, by + 3, 13);
+    crest8(c, m->home_crest[0] ? m->home_crest : m->home_id, m->home_abbr, bx + 2, by + 3, 13);
+    crest8(c, m->away_crest[0] ? m->away_crest : m->away_id, m->away_abbr, bx + bw - 15, by + 3, 13);
 
     {
         char sbuf[24];
@@ -770,15 +848,18 @@ static void face_night(mosaico_canvas_t *c, const sc_view_t *v)
      * one centred line under the score breaks the only link they have. Two
      * 14-cell thumbnails are a rounding error against a panel this size; the
      * league tag is the one line a glance never needs. */
-    crest8(c, m->home_id, m->home_abbr, 18, 22, 14);
-    crest8(c, m->away_id, m->away_abbr, 88, 22, 14);
+    crest8(c, m->home_crest[0] ? m->home_crest : m->home_id, m->home_abbr, 18, 22, 14);
+    crest8(c, m->away_crest[0] ? m->away_crest : m->away_id, m->away_abbr, 88, 22, 14);
 
     snprintf(sbuf, sizeof(sbuf), "%d:%d", (int)m->home_score, (int)m->away_score);
     const int wref = g5_width(sbuf, 2);
     g5_text(c, (C8W - wref) / 2, 22, sbuf, 2, c_score);
 
-    mixed_center(c, 25, 38, m->home_abbr, 1, c_sub);
-    mixed_center(c, 95, 38, m->away_abbr, 1, c_sub);
+    /* Names live under their own badge and at twelve cells, because the panel
+     * cannot host two sixteen-cell three-hanzi names: "赫尔城" and "利物浦" on
+     * one night page is exactly the case that used to hang over the glass. */
+    cn_center_in(c, 25, 38, m->home_abbr, 12, c_sub, 1, 57);
+    cn_center_in(c, 95, 38, m->away_abbr, 12, c_sub, 63, 119);
 
     const char *half = "";
     if (m->state == SC_STATE_LIVE) {
@@ -1087,11 +1168,34 @@ static mosaico_canvas_t *frame_canvas(void)
     return &s_framec;
 }
 
-/* Copy the composed frame down at an integer offset, wrapping around instead of
- * leaving a margin. The picture travels across the whole panel and every lit
- * region eventually lands somewhere new; a margin or an edge smear would either
- * frame the panel in black or paint a fixed bar that never changes address,
- * which is the opposite of the point. */
+/* Where the composition actually sits. Sampled every fourth pixel: a bbox only
+ * needs to know whether anything at all is lit near an edge, and a per-pixel
+ * sweep of 230k cells every frame is not something a scoreboard should spend. */
+static void content_bounds(const mosaico_canvas_t *cv,
+                          int *bx0, int *by0, int *bx1, int *by1)
+{
+    const int step = 4;
+    int x0 = cv->width, y0 = cv->height, x1 = -1, y1 = -1;
+
+    for (int y = 0; y < cv->height; y += step) {
+        const uint16_t *row = cv->pixels + (size_t)y * (size_t)cv->width;
+        for (int x = 0; x < cv->width; x += step) {
+            if (row[x] == 0) continue;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    }
+    *bx0 = x0;
+    *by0 = y0;
+    *bx1 = x1;
+    *by1 = y1;
+}
+
+/* Copy the composed frame down at an integer offset. The caller has already
+ * clamped the offset to the content bounds, so a shifted picture is never cut;
+ * `wrap` remains for the full-bleed board pages, which do not move at all. */
 static void stamp_shifted(mosaico_canvas_t *dst, const mosaico_canvas_t *src,
                           int dx, int dy, int wrap)
 {
@@ -1190,7 +1294,28 @@ void sc8_render(mosaico_canvas_t *c, const sc_view_t *v)
     else if (mode == SC_GUARD_SAVER) face_night(cv, v);
     else face_board(cv, v, 0, 0);
 
-    stamp_shifted(c, cv, v->dx, v->dy, mode != SC_GUARD_SAVER);
+    /* A travelling picture is only a screen saver while it stays whole. The
+     * night face is as wide as its two badges and two club names, so the honest
+     * travel distance is whatever room is left on each side -- not the orbit's
+     * nominal amplitude. Clamp the offset to the content bounds: a night face
+     * whose right name is half off the glass is a bug the owner already called
+     * out once ("这也遮掉那也遮掉"). */
+    int dx = v->dx;
+    int dy = v->dy;
+    const int wrap = (mode == SC_GUARD_SAVER) ? 0 : 1;
+    if (!wrap && !v->goal_active && mode != SC_GUARD_DEEP) {
+        int bx0, by0, bx1, by1;
+        content_bounds(cv, &bx0, &by0, &bx1, &by1);
+        if (bx1 >= bx0 && by1 >= by0) {
+            const int pad = 1;
+            if (bx0 + dx < pad) dx = pad - bx0;
+            if (bx1 + dx > c->width - 1 - pad) dx = c->width - 1 - pad - bx1;
+            if (by0 + dy < pad) dy = pad - by0;
+            if (by1 + dy > c->height - 1 - pad) dy = c->height - 1 - pad - by1;
+        }
+    }
+
+    stamp_shifted(c, cv, dx, dy, wrap);
 
     if (dimmed && mode == SC_GUARD_DIM) {
         dim_adaptive(c, sc_guard_dim_alpha(mode));

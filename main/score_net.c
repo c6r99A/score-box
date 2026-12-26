@@ -6,6 +6,7 @@
 #include "score_net.h"
 #include "score_model.h"
 #include "crest_embedded.h"
+#include "png_decode.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,15 @@ static sc_net_ingest_fn s_ingest;
 
 /* Longest ESPN team id we keep around ("132334" today, padded for growth). */
 #define SC_CREST_ID_MAX 20
+
+/* 临时工单的两个固定出口：提交方只写代号，图和小 JSON 都从这里取，端侧不会
+ * 因为一条记录被改坏而去连别的域名。必须放在任何使用点之前（feed 槽位数组在最上面）。 */
+#define SC_EXTRA_IMG_BASE  "https://bxgj2030.top/extra/img/"
+#define SC_EXTRA_FEED_BASE "https://bxgj2030.top/extra/feed/"
+#define SC_EXTRA_IMG_MAX   (512u * 1024u)
+#define SC_FEED_MAX        4
+#define SC_FEED_IDLE_MS    30000u
+#define SC_FEED_RETRY_MS   60000u
 
 static const char *const k_urls[SC_LEAGUE_COUNT] = {
     "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard",
@@ -43,47 +53,99 @@ void sc_net_inject(uint8_t league_idx, const char *json, size_t len)
     if (s_ingest && json && len) (void)s_ingest(league_idx, json, len);
 }
 
-/* Host: read the same .raw files off disk so previews match the panel exactly.
- * SCORE_CREST_DIR points at dist/crest; without it the ring placeholder shows. */
-const uint16_t *sc_crest_get(const char *espn_id)
+/* Host: read the same assets off disk so previews match the panel exactly.
+ * SCORE_CREST_DIR holds either <key>.raw (the baked 52x52 the eight followed
+ * clubs ship with) or <key>.png (what a temporary fixture's contributor
+ * uploads). Both land in one slot table, so a preview cannot tell them apart --
+ * which is exactly the promise made to the contributor. */
+static uint16_t *s_host_px[32];
+static char s_host_id[32][SC_CREST_ID_MAX];
+
+static int host_slot_of(const char *key)
 {
-    static uint16_t *s_host_px[32];
-    static char s_host_id[32][SC_CREST_ID_MAX];
-    if (!espn_id || !espn_id[0]) return NULL;
     for (int i = 0; i < 32; ++i) {
-        if (s_host_px[i] && strcmp(s_host_id[i], espn_id) == 0) return s_host_px[i];
+        if (s_host_px[i] && strcmp(s_host_id[i], key) == 0) return i;
     }
-    const char *dir = getenv("SCORE_CREST_DIR");
-    if (!dir) dir = "dist/crest";
-    char path[512];
-    snprintf(path, sizeof(path), "%s/%s.raw", dir, espn_id);
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    int slot = -1;
+    return -1;
+}
+
+static int host_free_slot(void)
+{
     for (int i = 0; i < 32; ++i) {
-        if (!s_host_px[i]) { slot = i; break; }
+        if (!s_host_px[i]) return i;
     }
-    if (slot < 0) {
-        fclose(f);
-        return NULL;
-    }
-    uint8_t tmp[SC_CREST_BYTES];
-    const size_t got = fread(tmp, 1, SC_CREST_BYTES, f);
-    fclose(f);
-    if (got != SC_CREST_BYTES) return NULL;
-    s_host_px[slot] = (uint16_t *)malloc(SC_CREST_BYTES);
-    if (!s_host_px[slot]) return NULL;
-    for (int i = 0; i < SC_CREST_PX * SC_CREST_PX; ++i) {
-        s_host_px[slot][i] = (uint16_t)(tmp[i * 2] | ((uint16_t)tmp[i * 2 + 1] << 8));
-    }
-    strncpy(s_host_id[slot], espn_id, SC_CREST_ID_MAX - 1);
+    return -1;
+}
+
+static const uint16_t *host_store(int slot, const char *key)
+{
+    strncpy(s_host_id[slot], key, SC_CREST_ID_MAX - 1);
     s_host_id[slot][SC_CREST_ID_MAX - 1] = '\0';
     return s_host_px[slot];
 }
-void sc_crest_request(const char *espn_id) { (void)espn_id; }
+
+const uint16_t *sc_crest_get(const char *key)
+{
+    if (!key || !key[0]) return NULL;
+    const int hit = host_slot_of(key);
+    if (hit >= 0) return s_host_px[hit];
+
+    const char *dir = getenv("SCORE_CREST_DIR");
+    if (!dir) dir = "dist/crest";
+
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s.raw", dir, key);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        uint8_t tmp[SC_CREST_BYTES];
+        const size_t got = fread(tmp, 1, SC_CREST_BYTES, f);
+        fclose(f);
+        if (got != SC_CREST_BYTES) return NULL;
+        const int slot = host_free_slot();
+        if (slot < 0) return NULL;
+        s_host_px[slot] = (uint16_t *)malloc(SC_CREST_BYTES);
+        if (!s_host_px[slot]) return NULL;
+        for (int i = 0; i < SC_CREST_PX * SC_CREST_PX; ++i) {
+            s_host_px[slot][i] = (uint16_t)(tmp[i * 2] | ((uint16_t)tmp[i * 2 + 1] << 8));
+        }
+        return host_store(slot, key);
+    }
+
+    snprintf(path, sizeof(path), "%s/%s.png", dir, key);
+    f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    const long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > (4L * 1024L * 1024L)) { fclose(f); return NULL; }
+    uint8_t *png = (uint8_t *)malloc((size_t)sz);
+    if (!png) { fclose(f); return NULL; }
+    const size_t got = fread(png, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) { free(png); return NULL; }
+
+    const int slot = host_free_slot();
+    if (slot < 0) { free(png); return NULL; }
+    s_host_px[slot] = (uint16_t *)malloc(SC_CREST_BYTES);
+    if (!s_host_px[slot]) { free(png); return NULL; }
+    if (!sc_png_decode_badge(png, (size_t)sz, s_host_px[slot])) {
+        free(s_host_px[slot]);
+        s_host_px[slot] = NULL;
+        free(png);
+        return NULL;
+    }
+    free(png);
+    return host_store(slot, key);
+}
+
+void sc_crest_request(const char *key) { (void)key; }
 void sc_crest_step(void) {}
 int sc_crest_cached_count(void) { return 0; }
 void sc_crest_reset(void) {}
+
+/* Host: a feed is injected by the test, never fetched. */
+void sc_net_set_feed_ingest(sc_net_feed_fn fn) { (void)fn; }
+void sc_net_sync_feeds(const sc_match_t *list, int n) { (void)list; (void)n; }
 
 #else /* ESP_PLATFORM */
 
@@ -93,6 +155,7 @@ void sc_crest_reset(void) {}
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "mosaico_board.h"
 
 #define SC_NET_BUF_BYTES (192u * 1024u)
@@ -119,10 +182,10 @@ static bool link_online(void)
            snap.state == MOSAICO_BOARD_NETWORK_ONLINE;
 }
 
-static int fetch_league(uint8_t idx, char *buf, size_t cap)
+static int fetch_url(const char *url, char *buf, size_t cap)
 {
     esp_http_client_config_t cfg = {
-        .url = k_urls[idx],
+        .url = url,
         .timeout_ms = 12000,
         .buffer_size = 2048,
         .crt_bundle_attach = esp_crt_bundle_attach,
@@ -152,12 +215,37 @@ done:
     return result;
 }
 
+static int fetch_league(uint8_t idx, char *buf, size_t cap)
+{
+    if (idx >= SC_LEAGUE_COUNT) return -1;
+    return fetch_url(k_urls[idx], buf, cap);
+}
+
+/* S赛临时工单：独立一条 URL，不进 k_urls、不参与联赛轮询成本核算。
+ * 平时多半是空数组，请求一次几 KB。 */
+#define SC_EXTRA_URL "https://bxgj2030.top/extra/events.json"
+
+/* ---- 临时场自己的实时源 -------------------------------------------------
+ * 只拉"这一场"，不重发整份 events.json。四条上限：同时挂四场 S 赛已经比
+ * 任何一个真实夜晚都多，再多就看不过来。 */
+typedef struct {
+    char key[SC_ASSET_KEY_CAP];
+    char mid[SC_ID_CAP];
+    uint32_t due;
+} sc_feed_slot_t;
+
+static sc_feed_slot_t s_feeds[SC_FEED_MAX];
+static int s_feed_n;
+static sc_net_feed_fn s_feed_ingest;
+static void feed_poll(void);
+
 static void net_task(void *arg)
 {
     (void)arg;
     uint32_t due[SC_LEAGUE_COUNT];
     const uint32_t t0 = tick_ms();
     for (int i = 0; i < SC_LEAGUE_COUNT; ++i) due[i] = t0;
+    uint32_t extra_due = t0;
 
     while (!s_stop) {
         if (!s_buf) {
@@ -168,6 +256,7 @@ static void net_task(void *arg)
             s_refresh = false;
             const uint32_t now = tick_ms();
             for (int i = 0; i < SC_LEAGUE_COUNT; ++i) due[i] = now;
+            extra_due = now;
         }
         if (!link_online()) {
             vTaskDelay(pdMS_TO_TICKS(500));
@@ -193,6 +282,29 @@ static void net_task(void *arg)
             worked = true;
             vTaskDelay(pdMS_TO_TICKS(80)); /* be kind between hosts */
         }
+
+        /* S赛临时工单层：与联赛轮询并列，但独立计时、独立失败退避 */
+        if (!s_stop) {
+            const uint32_t now = tick_ms();
+            if ((int32_t)(now - extra_due) >= 0) {
+                const int n = fetch_url(SC_EXTRA_URL, s_buf, SC_NET_BUF_BYTES);
+                uint32_t interval = SC_NET_RETRY_MS;
+                if (n > 0) {
+                    interval = s_ingest
+                        ? s_ingest(SC_EXTRA_LEAGUE_IDX, s_buf, (size_t)n)
+                        : SC_POLL_IDLE_MS;
+                    if (interval == 0) interval = SC_POLL_IDLE_MS;
+                } else {
+                    ESP_LOGD(SC_NET_TAG, "extra fetch failed (%d)", n);
+                }
+                extra_due = tick_ms() + interval;
+                worked = true;
+            }
+        }
+
+        /* 临时场各自的比分源：自带到期判断，没到期立即返回 */
+        if (!s_stop) feed_poll();
+
         if (!worked) vTaskDelay(pdMS_TO_TICKS(200));
     }
     s_task = NULL;
@@ -201,25 +313,32 @@ static void net_task(void *arg)
 
 bool sc_net_start(void)
 {
-    if (s_task) return true;
-    s_stop = false;
-    s_refresh = true;
-    if (!s_buf) {
-        s_buf = (char *)heap_caps_malloc(SC_NET_BUF_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_task) {
+        s_stop = false;
+        s_refresh = true;
+        if (!s_buf) {
+            s_buf = (char *)heap_caps_malloc(SC_NET_BUF_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
+        if (!s_buf) {
+            ESP_LOGW(SC_NET_TAG, "no PSRAM scratch buffer, poller disabled");
+            return false;
+        }
+        /* 24 KB. Review found the 8 KB build dying with a Stack protection fault
+         * inside this task while it parsed the ESPN JSON; TLS handshake alone
+         * already eats most of 8. Keep a wide margin instead of guessing. */
+        if (xTaskCreate(net_task, "score_net", 24576, NULL, 4, &s_task) != pdPASS) {
+            s_task = NULL;
+            return false;
+        }
     }
-    if (!s_buf) {
-        ESP_LOGW(SC_NET_TAG, "no PSRAM scratch buffer, poller disabled");
-        return false;
-    }
-    /* 24 KB. Review found the 8 KB build dying with a Stack protection fault
-     * inside this task while it parsed the ESPN JSON; TLS handshake alone
-     * already eats most of 8. Keep a wide margin instead of guessing. */
-    if (xTaskCreate(net_task, "score_net", 24576, NULL, 4, &s_task) != pdPASS) {
-        s_task = NULL;
-        return false;
-    }
+    /* 队徽拉取同样跑 TLS 握手：24 KB 栈放 PSRAM，不与内部 RAM 抢余量；
+     * 检查创建返回值，且允许后续 sc_net_start 在任务缺失时补建。 */
     if (!s_crest_task) {
-        (void)xTaskCreate(crest_task, "score_crest", 12288, NULL, 2, &s_crest_task);
+        if (xTaskCreateWithCaps(crest_task, "score_crest", 24576, NULL, 2,
+                                &s_crest_task, MALLOC_CAP_SPIRAM) != pdPASS) {
+            s_crest_task = NULL;
+            ESP_LOGE(SC_NET_TAG, "score_crest task create failed (psram stack)");
+        }
     }
     return true;
 }
@@ -246,10 +365,14 @@ void sc_net_inject(uint8_t league_idx, const char *json, size_t len)
 /* ---- club crests --------------------------------------------------------
  * 一张徽 5,408 B。十六个槽（86 KB）放在 PSRAM，够覆盖 8 支主队加当天对手；
  * 不写 flash，所以固件体积不受影响，重启只是重拉。 */
-#define SC_CREST_BASE   "https://score-box-data.pages.dev/crest/"
-#define SC_CREST_SLOTS  16
-#define SC_CREST_QUEUE  24
-#define SC_CREST_GAP_MS 400u
+#define SC_CREST_BASE      "https://score-box-data.pages.dev/crest/"
+#define SC_CREST_SLOTS     16
+#define SC_CREST_QUEUE     24
+#define SC_CREST_GAP_MS    400u
+#define SC_CREST_FAIL_MAX  8
+#define SC_CREST_RETRY_MS  20000u
+
+/* 临时工单的两个固定出口（已上移到文件头，供 feed 槽位数组使用）：见顶部 SC_EXTRA_* 定义。 */
 
 static uint16_t *s_crest_px[SC_CREST_SLOTS];
 static char s_crest_id[SC_CREST_SLOTS][SC_CREST_ID_MAX];
@@ -258,6 +381,9 @@ static uint32_t s_crest_clock;
 static char s_crest_q[SC_CREST_QUEUE][SC_CREST_ID_MAX];
 static uint8_t s_crest_qh, s_crest_qt;
 static uint32_t s_crest_last_ms;
+static char s_fail_id[SC_CREST_FAIL_MAX][SC_CREST_ID_MAX];
+static uint32_t s_fail_ms[SC_CREST_FAIL_MAX];
+static uint8_t s_fail_next;
 
 static int crest_find(const char *id)
 {
@@ -267,10 +393,39 @@ static int crest_find(const char *id)
     return -1;
 }
 
+static bool crest_in_cooldown(const char *id)
+{
+    const uint32_t now = tick_ms();
+    for (int i = 0; i < SC_CREST_FAIL_MAX; ++i) {
+        if (s_fail_ms[i] && strcmp(s_fail_id[i], id) == 0) {
+            return (uint32_t)(now - s_fail_ms[i]) < SC_CREST_RETRY_MS;
+        }
+    }
+    return false;
+}
+
+static void crest_note_failure(const char *id)
+{
+    int slot = s_fail_next;
+    for (int i = 0; i < SC_CREST_FAIL_MAX; ++i) {
+        if (strcmp(s_fail_id[i], id) == 0) { slot = i; break; }
+    }
+    snprintf(s_fail_id[slot], sizeof(s_fail_id[slot]), "%s", id);
+    s_fail_ms[slot] = tick_ms() | 1u;
+    if (slot == s_fail_next) s_fail_next = (uint8_t)((slot + 1) % SC_CREST_FAIL_MAX);
+}
+
+static void crest_clear_failure(const char *id)
+{
+    for (int i = 0; i < SC_CREST_FAIL_MAX; ++i) {
+        if (strcmp(s_fail_id[i], id) == 0) s_fail_ms[i] = 0;
+    }
+}
+
 static void crest_enqueue(const char *id)
 {
     if (!id || !id[0] || strlen(id) >= SC_CREST_ID_MAX) return;
-    if (crest_find(id) >= 0) return;
+    if (crest_find(id) >= 0 || crest_in_cooldown(id)) return;
     for (uint8_t i = s_crest_qh; i != s_crest_qt; i = (uint8_t)((i + 1) % SC_CREST_QUEUE)) {
         if (strcmp(s_crest_q[i], id) == 0) return; /* already queued */
     }
@@ -281,39 +436,20 @@ static void crest_enqueue(const char *id)
     s_crest_qt = next;
 }
 
-static bool crest_fetch(const char *id)
+/* ESPN ids are bare digits; a temporary fixture's badge key is a slug
+ * ("nmar-farewell-home"), which is what tells the two delivery formats apart
+ * without adding a second field to the cache table. */
+static bool key_is_numeric(const char *s)
 {
-    char url[96];
-    snprintf(url, sizeof(url), "%s%s.raw", SC_CREST_BASE, id);
-
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .timeout_ms = 9000,
-        .buffer_size = 1024,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .keep_alive_enable = true,
-    };
-    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
-    if (!cli) return false;
-
-    bool ok = false;
-    uint8_t *tmp = NULL;
-    int total = 0;
-
-    if (esp_http_client_open(cli, 0) != ESP_OK) goto done;
-    (void)esp_http_client_fetch_headers(cli);
-    if (esp_http_client_get_status_code(cli) != 200) goto done;
-
-    tmp = (uint8_t *)heap_caps_malloc(SC_CREST_BYTES, MALLOC_CAP_SPIRAM);
-    if (!tmp) goto done;
-    while (total < (int)SC_CREST_BYTES) {
-        const int n = esp_http_client_read(cli, (char *)tmp + total,
-                                           (int)SC_CREST_BYTES - (int)total);
-        if (n <= 0) break;
-        total += n;
+    if (!s || !s[0]) return false;
+    for (const char *p = s; *p; ++p) {
+        if (*p < '0' || *p > '9') return false;
     }
-    if (total != (int)SC_CREST_BYTES) goto done;
+    return true;
+}
 
+static int crest_claim_slot(void)
+{
     int slot = -1;
     for (int i = 0; i < SC_CREST_SLOTS; ++i) {
         if (!s_crest_px[i]) { slot = i; break; }
@@ -327,22 +463,159 @@ static bool crest_fetch(const char *id)
     if (!s_crest_px[slot]) {
         s_crest_px[slot] = (uint16_t *)heap_caps_malloc(SC_CREST_BYTES, MALLOC_CAP_SPIRAM);
     }
-    if (!s_crest_px[slot]) goto done;
+    return s_crest_px[slot] ? slot : -1;
+}
 
-    for (int i = 0; i < SC_CREST_PX * SC_CREST_PX; ++i) {
-        s_crest_px[slot][i] = (uint16_t)(tmp[i * 2] | ((uint16_t)tmp[i * 2 + 1] << 8));
+/* Badge a contributor uploaded: a normal square PNG, any size up to 512 KB.
+ * Read it in one growing buffer and let the decoder do the rest. */
+static uint8_t *fetch_blob(const char *url, size_t max, size_t *out_len)
+{
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .timeout_ms = 12000,
+        .buffer_size = 2048,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .keep_alive_enable = true,
+    };
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (!cli) return NULL;
+
+    uint8_t *buf = NULL;
+    size_t cap = 16384u, len = 0;
+    *out_len = 0;
+
+    if (esp_http_client_open(cli, 0) != ESP_OK) goto fail;
+    (void)esp_http_client_fetch_headers(cli);
+    if (esp_http_client_get_status_code(cli) != 200) goto fail;
+
+    buf = (uint8_t *)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    if (!buf) goto fail;
+
+    for (;;) {
+        if (len == cap) {
+            if (cap >= max) goto fail;
+            size_t ncap = cap * 2u;
+            if (ncap > max) ncap = max;
+            uint8_t *nb = (uint8_t *)heap_caps_malloc(ncap, MALLOC_CAP_SPIRAM);
+            if (!nb) goto fail;
+            memcpy(nb, buf, len);
+            heap_caps_free(buf);
+            buf = nb;
+            cap = ncap;
+        }
+        const int n = esp_http_client_read(cli, (char *)buf + len, (int)(cap - len));
+        if (n < 0) goto fail;
+        if (n == 0) break;
+        len += (size_t)n;
     }
+    if (len < 64u) goto fail;
+
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    *out_len = len;
+    return buf;
+
+fail:
+    if (buf) heap_caps_free(buf);
+    esp_http_client_close(cli);
+    esp_http_client_cleanup(cli);
+    return NULL;
+}
+
+static bool crest_fetch(const char *id)
+{
+    if (!id || !id[0]) return false;
+
+    const bool numeric = key_is_numeric(id);
+    uint16_t *dst;
+    int slot;
+
+    if (numeric) {
+        char url[96];
+        snprintf(url, sizeof(url), "%s%s.raw", SC_CREST_BASE, id);
+
+        esp_http_client_config_t cfg = {
+            .url = url,
+            .timeout_ms = 9000,
+            .buffer_size = 1024,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .keep_alive_enable = true,
+        };
+        esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+        if (!cli) return false;
+
+        bool ok = false;
+        uint8_t *tmp = NULL;
+        int total = 0;
+        int status = 0;
+        const esp_err_t open_err = esp_http_client_open(cli, 0);
+
+        if (open_err != ESP_OK) {
+            ESP_LOGW(SC_NET_TAG, "crest %s raw open failed: %s", id, esp_err_to_name(open_err));
+            goto raw_done;
+        }
+        (void)esp_http_client_fetch_headers(cli);
+        status = esp_http_client_get_status_code(cli);
+        if (status != 200) {
+            ESP_LOGW(SC_NET_TAG, "crest %s raw http %d", id, status);
+            goto raw_done;
+        }
+
+        tmp = (uint8_t *)heap_caps_malloc(SC_CREST_BYTES, MALLOC_CAP_SPIRAM);
+        if (!tmp) goto raw_done;
+        while (total < (int)SC_CREST_BYTES) {
+            const int n = esp_http_client_read(cli, (char *)tmp + total,
+                                               (int)SC_CREST_BYTES - (int)total);
+            if (n <= 0) break;
+            total += n;
+        }
+        if (total != (int)SC_CREST_BYTES) {
+            ESP_LOGW(SC_NET_TAG, "crest %s raw short read %d/%u", id, total, (unsigned)SC_CREST_BYTES);
+            goto raw_done;
+        }
+
+        slot = crest_claim_slot();
+        if (slot < 0) goto raw_done;
+        dst = s_crest_px[slot];
+        for (int i = 0; i < SC_CREST_PX * SC_CREST_PX; ++i) {
+            dst[i] = (uint16_t)(tmp[i * 2] | ((uint16_t)tmp[i * 2 + 1] << 8));
+        }
+        ok = true;
+
+    raw_done:
+        if (tmp) heap_caps_free(tmp);
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        if (!ok) return false;
+        ESP_LOGI(SC_NET_TAG, "crest %s raw loaded (5408B)", id);
+    } else {
+        char url[128];
+        snprintf(url, sizeof(url), "%s%s.png", SC_EXTRA_IMG_BASE, id);
+        size_t blob_len = 0;
+        uint8_t *blob = fetch_blob(url, SC_EXTRA_IMG_MAX, &blob_len);
+        if (!blob) {
+            ESP_LOGW(SC_NET_TAG, "badge %s png fetch failed", id);
+            return false;
+        }
+        slot = crest_claim_slot();
+        if (slot < 0) {
+            heap_caps_free(blob);
+            return false;
+        }
+        dst = s_crest_px[slot];
+        if (!sc_png_decode_badge(blob, blob_len, dst)) {
+            heap_caps_free(blob);
+            ESP_LOGW(SC_NET_TAG, "badge %s not a readable png", id);
+            return false;
+        }
+        heap_caps_free(blob);
+    }
+
     strncpy(s_crest_id[slot], id, SC_CREST_ID_MAX - 1);
     s_crest_id[slot][SC_CREST_ID_MAX - 1] = '\0';
     s_crest_age[slot] = ++s_crest_clock;
-    ok = true;
-
-done:
-    if (tmp) heap_caps_free(tmp);
-    esp_http_client_close(cli);
-    esp_http_client_cleanup(cli);
-    if (!ok) ESP_LOGD(SC_NET_TAG, "crest %s unavailable", id);
-    return ok;
+    crest_clear_failure(id);
+    return true;
 }
 
 const uint16_t *sc_crest_get(const char *espn_id)
@@ -378,7 +651,7 @@ void sc_crest_step(void)
     memcpy(id, s_crest_q[s_crest_qh], sizeof(id));
     s_crest_qh = (uint8_t)((s_crest_qh + 1) % SC_CREST_QUEUE);
     if (crest_find(id) >= 0) return;
-    (void)crest_fetch(id);
+    if (!crest_fetch(id)) crest_note_failure(id);
 }
 
 int sc_crest_cached_count(void)
@@ -403,6 +676,9 @@ void sc_crest_reset(void)
     s_crest_qh = s_crest_qt = 0;
     s_crest_clock = 0;
     s_crest_last_ms = 0;
+    memset(s_fail_id, 0, sizeof(s_fail_id));
+    memset(s_fail_ms, 0, sizeof(s_fail_ms));
+    s_fail_next = 0;
 }
 
 /* Crest downloads run on their own low-priority task so a slow 5 KB fetch can
@@ -410,12 +686,73 @@ void sc_crest_reset(void)
 static void crest_task(void *arg)
 {
     (void)arg;
+    ESP_LOGI(SC_NET_TAG, "crest task up (24KB psram stack), hwm=%u",
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
     while (!s_stop) {
         sc_crest_step();
         vTaskDelay(pdMS_TO_TICKS(150));
     }
     s_crest_task = NULL;
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
+}
+
+/* ---- 临时场的实时比分 ---------------------------------------------------- */
+
+void sc_net_set_feed_ingest(sc_net_feed_fn fn) { s_feed_ingest = fn; }
+
+void sc_net_sync_feeds(const sc_match_t *list, int n)
+{
+    if (!list || n <= 0) {
+        s_feed_n = 0;
+        return;
+    }
+
+    sc_feed_slot_t next[SC_FEED_MAX];
+    int k = 0;
+    for (int i = 0; i < n && k < SC_FEED_MAX; ++i) {
+        const sc_match_t *m = &list[i];
+        if (!m->feed[0]) continue;
+        /* 只在真正进行中才值得 30 秒一次；赛前和完场交给静态记录 */
+        if (m->state != SC_STATE_LIVE) continue;
+
+        memset(&next[k], 0, sizeof(next[k]));
+        strncpy(next[k].key, m->feed, SC_ASSET_KEY_CAP - 1);
+        strncpy(next[k].mid, m->id, SC_ID_CAP - 1);
+        next[k].due = tick_ms();
+
+        for (int j = 0; j < s_feed_n; ++j) {
+            if (strcmp(s_feeds[j].key, next[k].key) == 0) {
+                next[k].due = s_feeds[j].due; /* 已在排队就保留原计时 */
+                break;
+            }
+        }
+        ++k;
+    }
+
+    memcpy(s_feeds, next, sizeof(next[0]) * (size_t)k);
+    s_feed_n = k;
+}
+
+static void feed_poll(void)
+{
+    if (s_feed_n <= 0 || !s_feed_ingest) return;
+    if (!link_online()) return;
+
+    const uint32_t now = tick_ms();
+    for (int i = 0; i < s_feed_n; ++i) {
+        if ((int32_t)(now - s_feeds[i].due) < 0) continue;
+
+        char url[128];
+        snprintf(url, sizeof(url), "%s%s.json", SC_EXTRA_FEED_BASE, s_feeds[i].key);
+        const int n = fetch_url(url, s_buf, SC_NET_BUF_BYTES);
+        if (n > 0) {
+            s_feed_ingest(s_feeds[i].mid, s_buf, (size_t)n);
+        } else {
+            ESP_LOGD(SC_NET_TAG, "feed %s fetch failed (%d)", s_feeds[i].key, n);
+        }
+        s_feeds[i].due = tick_ms() + (n > 0 ? SC_FEED_IDLE_MS : SC_FEED_RETRY_MS);
+        return; /* 一次只发一个，主循环马上回来发下一个 */
+    }
 }
 
 #endif /* ESP_PLATFORM */

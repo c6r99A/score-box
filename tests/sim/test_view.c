@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "mosaico_gfx.h"
+#include "png_decode.h"
 #include "score_alert.h"
 #include "score_app.h"
 #include "score_font.h"
@@ -335,6 +336,76 @@ static void test_shift_and_dim(void)
     const long bright_saver = brightness(fb_a);
     assert(bright_saver < bright_normal / 3);
 
+    /* The night face travels, but it may never be cut. An offset that pushes the
+     * two badges and their names off the glass has to be clamped so the same
+     * amount of ink lands somewhere else on the panel, not less ink: a saver
+     * with "利物浦" sliced in half reads as a broken panel, which is the one
+     * thing the owner rejected outright. */
+    {
+        v.guard_mode = SC_GUARD_SAVER;
+        v.dx = 0;
+        v.dy = 0;
+        sc8_render(&ca, &v);
+        const long ink_home = brightness(fb_a);
+
+        const int OFF[][2] = { { -70, 0 }, { 70, 0 }, { 0, -70 }, { 0, 70 },
+                               { -70, -70 }, { 70, 70 } };
+        for (unsigned k = 0; k < sizeof(OFF) / sizeof(OFF[0]); ++k) {
+            v.dx = OFF[k][0];
+            v.dy = OFF[k][1];
+            sc8_render(&ca, &v);
+            const long ink_shift = brightness(fb_a);
+            /* clamped, not clipped: the picture is moved, nothing is sliced */
+            assert(ink_shift > ink_home * 9 / 10);
+            assert(ink_shift < ink_home * 11 / 10);
+        }
+        v.dx = 70;
+        v.dy = -70;
+        sc8_render(&ca, &v);
+        dump_fb("10b_saver_clamped", fb_a);
+        v.dx = 0;
+        v.dy = 0;
+    }
+
+    /* Names arrive from the network, so their length is not ours: the night face
+     * has to carry two three-hanzi names ("赫尔城" / "利物浦") without either of
+     * them hanging over the glass. Sixteen-cell hanzi could not do it, which is
+     * why the night face draws names at twelve. */
+    {
+        sc_board_t three;
+        memset(&three, 0, sizeof(three));
+        three.count = 1;
+        three.m[0] = b.m[0];
+        snprintf(three.m[0].home_abbr, SC_ABBR_CAP, "%s", "赫尔城");
+        snprintf(three.m[0].away_abbr, SC_ABBR_CAP, "%s", "利物浦");
+        three.m[0].home_score = 0;
+        three.m[0].away_score = 0;
+        three.m[0].state = SC_STATE_PRE;
+
+        const sc_board_t *keep = v.board;
+        v.board = &three;
+        v.guard_mode = SC_GUARD_SAVER;
+        v.dx = 0;
+        v.dy = 0;
+        sc8_render(&ca, &v);
+
+        int x0 = SC_LCD_W, x1 = -1;
+        for (int y = 0; y < SC_LCD_H; ++y) {
+            for (int x = 0; x < SC_LCD_W; ++x) {
+                if (fb_a[y * SC_LCD_W + x] == 0) continue;
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+            }
+        }
+        assert(x0 >= 2 && x1 <= SC_LCD_W - 3);
+        dump_fb("10c_night_long_names", fb_a);
+
+        v.board = keep;
+        v.guard_mode = SC_GUARD_NORMAL;
+        v.dx = 0;
+        v.dy = 0;
+    }
+
     /* Nothing in the normal composition may be pure white: a 100 % white
      * field is the fastest way to burn this panel. */
     int white = 0;
@@ -511,10 +582,93 @@ static void test_app_flow(void)
     free(pre);
 }
 
+/* 提交方交的是普通 PNG，不是我们烘好的 .raw：这条用例把一张 256x256 透明底
+ * 的图喂给板上同一个解码器，确认中间有颜色、边角是黑的（透明压黑）。 */
+static void test_badge_png(void)
+{
+    const char *dir = getenv("SCORE_CREST_DIR");
+    if (!dir) dir = "dist/crest";
+    char path[512];
+    snprintf(path, sizeof(path), "%s/nmar-farewell-home.png", dir);
+
+    FILE *f = fopen(path, "rb");
+    assert(f != NULL);
+    fseek(f, 0, SEEK_END);
+    const long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    assert(len > 64);
+    uint8_t *buf = (uint8_t *)malloc((size_t)len);
+    assert(buf);
+    assert(fread(buf, 1, (size_t)len, f) == (size_t)len);
+    fclose(f);
+
+    uint16_t px[SC_PNG_BADGE_PX * SC_PNG_BADGE_PX];
+    assert(sc_png_decode_badge(buf, (size_t)len, px));
+    free(buf);
+
+    assert(px[(SC_PNG_BADGE_PX / 2) * SC_PNG_BADGE_PX + SC_PNG_BADGE_PX / 2] != 0); /* 有队徽 */
+    assert(px[0] == 0);                                                            /* 角上仍透明压黑 */
+
+    /* 坏输入必须干净地拒绝，不能半解码出一片花 */
+    assert(!sc_png_decode_badge((const uint8_t *)"\x89PNG\r\n\x1a\nxxxx", 12, px));
+}
+
+/* S赛临时工单必须真的上得了屏：和五大联赛同屏时排最前、独占一屏时站得住、
+ * 文件清空后画面干净退回联赛。这里是渲染层，不是解析层。 */
+static void test_extra_board(void)
+{
+    char *json = load("extra_events.json");
+    sc_match_t list[SC_MAX_MATCHES];
+    const int n = sc_parse_extra(json, strlen(json), list, SC_MAX_MATCHES);
+    assert(n == 1);
+    free(json);
+
+    sc_board_t b;
+    fill_board(&b); /* 两场联赛先占着 */
+    sc_board_merge_extra(&b, list, n, 2000u);
+    assert(b.count == 3);
+    assert(b.m[0].league_idx == SC_EXTRA_LEAGUE_IDX);
+
+    uint16_t *fb = new_fb();
+    mosaico_canvas_t c;
+    mosaico_canvas_init(&c, fb, SC_LCD_W, SC_LCD_H);
+
+    sc_view_t v;
+    memset(&v, 0, sizeof(v));
+    v.board = &b;
+    v.tz_offset_sec = 8 * 3600;
+    v.now_epoch = 19 * 3600;
+    v.network_online = true;
+    v.update_age_ms = 1000u;
+    v.guard_mode = SC_GUARD_NORMAL;
+    sc8_render(&c, &v);
+    dump_fb("20_extra_board", fb);
+
+    /* 别的联赛当天没球，只剩这一场告别赛也要自己站住 */
+    sc_board_t only;
+    sc_board_init(&only);
+    sc_board_merge_extra(&only, list, n, 2000u);
+    assert(only.count == 1);
+    v.board = &only;
+    sc8_render(&c, &v);
+    dump_fb("21_extra_only", fb);
+
+    /* 线上把文件改成 [] -> 临时层整体退出，联赛画面不受影响 */
+    sc_board_merge_extra(&b, NULL, 0, 3000u);
+    assert(b.count == 2);
+    v.board = &b;
+    sc8_render(&c, &v);
+    dump_fb("22_extra_cleared", fb);
+
+    free(fb);
+}
+
 int main(void)
 {
     test_shift_and_dim();
     test_league_marks();
+    test_badge_png();
+    test_extra_board();
     test_app_flow();
     printf("score_view: ok\n");
     return 0;

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ---- low level ------------------------------------------------------- */
 
@@ -426,6 +427,208 @@ static void read_details(const char *comp_b, const char *comp_e, sc_match_t *m)
         }
         p = next;
     }
+}
+
+/* ---- extra/events.json (S赛临时工单) -> sc_match_t -------------------- */
+
+/* 顶层是扁平数组，字段由专人填写，结构比 ESPN 简单得多。
+ * 约定：kickoff/expires 一律 +08:00；过期条目在此直接丢弃，板子上自然下屏。 */
+/* ---- 临时工单字段解码 --------------------------------------------------
+ * Everything below exists because a contributor-filled record cannot borrow a
+ * single thing from ESPN: the sport decides whether a pitch is drawn, the
+ * colour decides the accent, and the event word decides whether the panel wakes
+ * up. Unknown words fall back to the neutral value instead of failing the whole
+ * record -- a wrong sport tag must not cost the user the scoreline. */
+
+static uint8_t extra_sport_of(const char *s)
+{
+    if (!s || !s[0]) return SC_SPORT_FOOTBALL;
+    if (strcmp(s, "basketball") == 0 || strcmp(s, "nba") == 0 || strcmp(s, "cba") == 0)
+        return SC_SPORT_BASKETBALL;
+    if (strcmp(s, "snooker") == 0 || strcmp(s, "billiards") == 0 || strcmp(s, "tennis") == 0)
+        return SC_SPORT_SNOOKER;
+    if (strcmp(s, "football") == 0 || strcmp(s, "soccer") == 0) return SC_SPORT_FOOTBALL;
+    return SC_SPORT_OTHER;
+}
+
+/* "#RRGGBB" -> RGB565. 0 means "no colour given"; the renderer then derives one
+ * from the initials so two grey chips never sit facing each other. */
+static uint16_t extra_color_of(const char *s)
+{
+    if (!s || s[0] != '#') return 0;
+    uint32_t v = 0;
+    int n = 0;
+    for (const char *p = s + 1; *p && n < 6; ++p, ++n) {
+        const char c = *p;
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else return 0;
+        v = (v << 4) | (uint32_t)d;
+    }
+    if (n != 6) return 0;
+    const uint32_t r = (v >> 16) & 0xFFu, g = (v >> 8) & 0xFFu, b = v & 0xFFu;
+    return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+/* Event vocabulary of the temporary feed. Anything the client has no cue for
+ * maps to SC_EV_NONE, which keeps a snooker "第 4 局" from firing the goal horn. */
+static uint8_t extra_ev_of(const char *s)
+{
+    if (!s || !s[0]) return SC_EV_NONE;
+    if (strcmp(s, "goal") == 0) return SC_EV_GOAL;
+    if (strcmp(s, "penalty") == 0) return SC_EV_PENALTY;
+    if (strcmp(s, "own") == 0 || strcmp(s, "own_goal") == 0) return SC_EV_OWN;
+    if (strcmp(s, "red") == 0 || strcmp(s, "red_card") == 0) return SC_EV_RED;
+    if (strcmp(s, "miss") == 0 || strcmp(s, "penalty_miss") == 0) return SC_EV_MISS;
+    return SC_EV_NONE;
+}
+
+int sc_parse_extra(const char *json, size_t len, sc_match_t *out, int cap)
+{
+    if (!json || len == 0 || !out || cap <= 0) return 0;
+
+    const char *e = json + len;
+    const char *p = json;
+    while (p < e && *p != '[') ++p;
+    if (p >= e) return 0;
+    ++p;
+
+    const int64_t now = (int64_t)time(NULL);
+    int written = 0;
+    const char *ob = NULL, *oe = NULL;
+
+    while (written < cap) {
+        const char *next = jarray_next_object(p, e, &ob, &oe);
+        if (!next || !ob) break;
+
+        /* 过期即丢：不改文件也能让它消失 */
+        char expires[32] = {0};
+        if (jget_str(ob, oe, "expires", 0, expires, sizeof(expires)) && expires[0]) {
+            int64_t exp = iso_to_epoch(expires);
+            if (exp > 0 && now > 0 && exp < now) { p = next; continue; }
+        }
+
+        const char *hb = jfind(ob, oe, "home", 0);
+        const char *ab = jfind(ob, oe, "away", 0);
+        if (!hb || *hb != '{' || !ab || *ab != '{') { p = next; continue; }
+        /* jfind(depth 0) 要求起点在对象大括号内侧，故 hb+1 */
+        const char *he = jval_end(hb, oe);
+        const char *ae = jval_end(ab, oe);
+        const char *hbi = hb + 1;
+        const char *abi = ab + 1;
+
+        char hn[SC_NAME_CAP] = {0}, an[SC_NAME_CAP] = {0};
+        if (!jget_str(hbi, he, "cn", 0, hn, sizeof(hn)) || hn[0] == '\0') { p = next; continue; }
+        if (!jget_str(abi, ae, "cn", 0, an, sizeof(an)) || an[0] == '\0') { p = next; continue; }
+
+        sc_match_t m;
+        memset(&m, 0, sizeof(m));
+        m.minute = -1;
+        m.ev_minute = -1;
+        m.league_idx = SC_EXTRA_LEAGUE_IDX;
+
+        char id[SC_ID_CAP] = {0};
+        if (jget_str(ob, oe, "id", 0, id, sizeof(id))) copy_trunc(m.id, sizeof(m.id), id);
+
+        char comp[SC_TAG_CAP] = {0};
+        if (jget_str(ob, oe, "comp", 0, comp, sizeof(comp)) && comp[0])
+            copy_trunc(m.league_tag, sizeof(m.league_tag), comp);
+        else
+            copy_trunc(m.league_tag, sizeof(m.league_tag), "临时");
+
+        copy_trunc(m.home_name, sizeof(m.home_name), hn);
+        copy_trunc(m.away_name, sizeof(m.away_name), an);
+
+        char hab[SC_ABBR_CAP] = {0}, aab[SC_ABBR_CAP] = {0};
+        if (!jget_str(hbi, he, "abbr", 0, hab, sizeof(hab)) || hab[0] == '\0')
+            copy_trunc(hab, sizeof(hab), hn);
+        if (!jget_str(abi, ae, "abbr", 0, aab, sizeof(aab)) || aab[0] == '\0')
+            copy_trunc(aab, sizeof(aab), an);
+        copy_trunc(m.home_abbr, sizeof(m.home_abbr), hab);
+        copy_trunc(m.away_abbr, sizeof(m.away_abbr), aab);
+
+        char kick[32] = {0};
+        if (jget_str(ob, oe, "kickoff", 0, kick, sizeof(kick)) && kick[0]) {
+            m.start_epoch = iso_to_epoch(kick);
+            /* events.json 用 +08:00，iso_to_epoch 按 UTC 解，补回 8 小时差 */
+            if (strstr(kick, "+08:00") && m.start_epoch > 0) m.start_epoch -= 8 * 3600;
+        }
+
+        char st[16] = {0};
+        if (jget_str(ob, oe, "state", 0, st, sizeof(st))) {
+            if (strcmp(st, "live") == 0) m.state = SC_STATE_LIVE;
+            else if (strcmp(st, "final") == 0) m.state = SC_STATE_FINAL;
+            else m.state = SC_STATE_PRE;
+        } else {
+            m.state = SC_STATE_PRE;
+        }
+
+        const char *sb = jfind(ob, oe, "score", 0);
+        if (sb && *sb == '{') {
+            const char *se = jval_end(sb, oe);
+            int32_t hs = 0, as = 0;
+            if (jget_int(sb + 1, se, "home", 0, &hs)) m.home_score = (int16_t)hs;
+            if (jget_int(sb + 1, se, "away", 0, &as)) m.away_score = (int16_t)as;
+        }
+
+        char det[SC_DETAIL_CAP] = {0};
+        if (jget_str(ob, oe, "detail", 0, det, sizeof(det)) && det[0])
+            copy_trunc(m.detail, sizeof(m.detail), det);
+        else if (m.state == SC_STATE_LIVE)
+            copy_trunc(m.detail, sizeof(m.detail), "LIVE");
+
+        /* 提交方把 "67'" 写在 detail 里，渲染层的时钟/上下午半场读的是 minute，
+         * 不从这里带过去，临时场次就会显示成 "--' 完场"。 */
+        if (m.state == SC_STATE_LIVE) {
+            m.minute = parse_minute(m.detail);
+        }
+
+        /* ---- 临时工单接口字段 ------------------------------------------ */
+        char hc[SC_ASSET_KEY_CAP] = {0}, ac[SC_ASSET_KEY_CAP] = {0};
+        if (jget_str(hbi, he, "crest", 0, hc, sizeof(hc)))
+            copy_trunc(m.home_crest, sizeof(m.home_crest), hc);
+        if (jget_str(abi, ae, "crest", 0, ac, sizeof(ac)))
+            copy_trunc(m.away_crest, sizeof(m.away_crest), ac);
+
+        char fd[SC_ASSET_KEY_CAP] = {0};
+        if (jget_str(ob, oe, "feed", 0, fd, sizeof(fd)))
+            copy_trunc(m.feed, sizeof(m.feed), fd);
+
+        int32_t rev = 0;
+        if (jget_int(ob, oe, "rev", 0, &rev) && rev > 0) m.rev = (uint16_t)rev;
+
+        char sp[16] = {0};
+        if (jget_str(ob, oe, "sport", 0, sp, sizeof(sp)))
+            m.sport = extra_sport_of(sp);
+
+        char col[16] = {0};
+        if (jget_str(hbi, he, "color", 0, col, sizeof(col)))
+            m.color_home = extra_color_of(col);
+        if (jget_str(abi, ae, "color", 0, col, sizeof(col)))
+            m.color_away = extra_color_of(col);
+
+        /* 事件：足球进球/红牌靠它唤醒屏幕，非足球一般不给。 */
+        const char *eb = jfind(ob, oe, "event", 0);
+        if (eb && *eb == '{') {
+            const char *ee = jval_end(eb, oe);
+            char et[24] = {0};
+            if (jget_str(eb + 1, ee, "type", 0, et, sizeof(et)))
+                m.ev_kind = extra_ev_of(et);
+            char tm[8] = {0};
+            if (jget_str(eb + 1, ee, "team", 0, tm, sizeof(tm))) {
+                const bool away_side = (strcmp(tm, "away") == 0);
+                copy_trunc(m.ev_team_id, sizeof(m.ev_team_id), away_side ? "away" : "home");
+            }
+            int32_t em = -1;
+            if (jget_int(eb + 1, ee, "minute", 0, &em)) m.ev_minute = (int16_t)em;
+        }
+
+        out[written++] = m;
+        p = next;
+    }
+    return written;
 }
 
 int sc_parse_league(const char *json, size_t len, uint8_t league_idx,

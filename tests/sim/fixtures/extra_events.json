@@ -1,0 +1,32 @@
+[
+  {
+    "id": "sim-neymar-farewell",
+    "rev": 1,
+    "sport": "football",
+    "comp": "内马尔告别赛",
+    "home": { "cn": "桑托斯", "abbr": "SAN", "crest": "nmar-farewell-home", "color": "#E87818" },
+    "away": { "cn": "克鲁塞罗", "abbr": "CRU", "crest": "nmar-farewell-away", "color": "#2858C8" },
+    "kickoff": "2027-06-15T20:00:00+08:00",
+    "expires": "2030-01-01T00:00:00+08:00",
+    "feed": "",
+    "state": "live",
+    "score": { "home": 1, "away": 0 },
+    "detail": "67'",
+    "updated": "2026-12-23T21:07:00+08:00",
+    "source": "manual"
+  },
+  {
+    "id": "sim-expired",
+    "rev": 1,
+    "sport": "football",
+    "comp": "早就结束了",
+    "home": { "cn": "旧主队", "abbr": "OLD" },
+    "away": { "cn": "旧客队", "abbr": "OLDA" },
+    "kickoff": "2020-01-01T20:00:00+08:00",
+    "expires": "2020-01-02T00:00:00+08:00",
+    "feed": "",
+    "state": "final",
+    "updated": "2020-01-01T22:00:00+08:00",
+    "source": "manual"
+  }
+]

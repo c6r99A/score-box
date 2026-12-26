@@ -7,7 +7,7 @@
   },
   "product": {
     "id": "score-box",
-    "version": "1.1.4",
+    "version": "1.1.6",
     "name": {
       "zh": "比分盒",
       "en": "Score Box"
@@ -42,7 +42,8 @@
       "main/score8_cn_font.c",
       "main/score_led.c",
       "main/score_net.c",
-      "main/score_alert.c"
+      "main/score_alert.c",
+      "main/png_decode.c"
     ],
     "firmware_sources": [],
     "simulator_sources": [],
@@ -50,6 +51,7 @@
     "private_requires": [
       "mosaico_gfx",
       "mosaico_canvas_font",
+      "mosaico_zlib",
       "esp_http_client",
       "esp-tls",
       "mbedtls",
@@ -82,13 +84,13 @@
   "resources": {
     "budgets": {
       "firmware_flash_bytes": 7340032,
-      "internal_ram_bytes": 278528,
+      "internal_ram_bytes": 294912,
       "psram_bytes": 4194304,
       "asset_flash_bytes": 1048576
     },
     "estimates": {
-      "firmware_flash_bytes": 3407872,
-      "internal_ram_bytes": 270336,
+      "firmware_flash_bytes": 3600000,
+      "internal_ram_bytes": 288000,
       "psram_bytes": 2621440,
       "asset_flash_bytes": 1
     }

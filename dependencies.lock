@@ -2,7 +2,7 @@ dependencies:
   esp-mosaico-bsp:
     dependencies: []
     source:
-      path: ../../submodule/esp-mosaico-bsp/components/esp-mosaico-bsp
+      path: C:\bsp-pinned\components\esp-mosaico-bsp
       type: local
     version: 0.2.0
   esp_iris:
@@ -98,7 +98,7 @@ dependencies:
   espressif/dhara:
     dependencies: []
     source:
-      path: ../../submodule/esp-mosaico-bsp/components/espressif__dhara
+      path: C:\bsp-pinned\components\espressif__dhara
       type: local
     version: 1.1.0
   espressif/dl_fft:
@@ -243,7 +243,7 @@ dependencies:
       require: private
       version: '>=4.4.2'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     version: 1.2.1
   espressif/esp_lcd_touch_cst9220:
@@ -418,7 +418,7 @@ dependencies:
       require: public
       version: '>=5.0'
     source:
-      path: ../../submodule/esp-mosaico-bsp/components/espressif__spi_nand_flash
+      path: C:\bsp-pinned\components\espressif__spi_nand_flash
       type: local
     version: 1.4.4
   espressif/tinyusb:
@@ -503,6 +503,7 @@ direct_dependencies:
 - espressif/esp_display_present
 - espressif/esp_flash_dispatcher
 - espressif/esp_lcd_co5300
+- espressif/esp_lcd_touch
 - espressif/esp_lcd_touch_cst9220
 - espressif/esp_mmap_assets
 - espressif/esp_tinyusb
@@ -515,6 +516,6 @@ direct_dependencies:
 - espressif/spi_nand_flash
 - espressif/tinyusb
 - idf
-manifest_hash: 68aa8a927a2beccbad7e9f0888a26bfb4beafe51cdfb8e4d5f2bc71669606288
+manifest_hash: 3ad1cb3ac35cdb9aa44b9d0d1e6c1f698aef64629686106a1a4de11b90d38031
 target: esp32s31
 version: 3.0.0

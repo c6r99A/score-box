@@ -75,18 +75,23 @@ AMOLED 最怕静止画面。无赛或比赛结束后，设备切到夜间屏保�
 
 ## 安装
 
-从 [Releases](https://github.com/c6r99A/score-box/releases) 下载对应 `.irisfw`：
+从 [Releases](https://github.com/c6r99A/score-box/releases) 下载对应 `.irisfw`，设备进入 Vibe Mode 后：
 
 ```
-python mosaico.py iris system-update --bundle score-box-1.1.4.irisfw --endpoint tcp:<设备IP>:19772
+python mosaico.py iris app-update --project products/score-box --skip-build
 ```
 
-也可以在 ESP-Mosaico 的 Vibe Mode 里直接推送开发版本。
+装既有 Idea 一律走 `app-update`（它会同步更新 Ideas 槽位里的版本登记）；不要用 `system-update`
+直写分区，否则 Ideas 里显示的版本和板子上的实际版本会错位。
+
+也可以在 [自建实例](https://mosaico.ai/zh-hans/software/ZUkHCetkQ5pD) 或 IDEA 中心点「安装」。
+发版、更新、回滚的完整口径见 [RELEASE.md](RELEASE.md)。
 
 ## 版本
 
 | 版本 | 日期 | 说明 |
 |---|---|---|
+| v1.1.5 | 2026-12-23 | 临时热门赛事通道（免发版接 S 赛）、真队徽 PNG 解码、无图不再铺灰块、非足球不画球场 |
 | [v1.1.4](https://github.com/c6r99A/score-box/releases/tag/v1.1.4) | 2026-12-22 | 事件四类分流、罚失事件、PSRAM 预生成音效、黑底环行屏保 |
 | v1.1.3 | 2026-12-22 | 屏保黑底化、多场页版式重排 |
 | v1.1.2 | 2026-12-22 | 多场布局、屏保位移收敛 |

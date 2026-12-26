@@ -59,7 +59,8 @@ add_executable(score_view_test
     "${PRODUCT_ROOT}/main/score_parse.c"
     "${PRODUCT_ROOT}/main/score_net.c"
     "${PRODUCT_ROOT}/main/score_alert.c"
-    "${PRODUCT_ROOT}/main/score_led.c")
+    "${PRODUCT_ROOT}/main/score_led.c"
+    "${PRODUCT_ROOT}/main/png_decode.c")
 set_property(TARGET score_view_test PROPERTY C_STANDARD 11)
 target_compile_options(score_view_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 target_compile_definitions(score_view_test PRIVATE

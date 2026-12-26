@@ -157,6 +157,14 @@ static void test_guard(void)
 
     assert(sc_guard_update(&g, SC_GUARD_DIM_AFTER_MS + 1u) == SC_GUARD_DIM);
     assert(sc_guard_dim_alpha(SC_GUARD_DIM) > 0);
+    /* DIM keeps the full-bleed board, so it may not move: a drifted board is a
+     * cut board, and a wrapped stamp puts half of "利物浦" back on the left edge
+     * next to half of another name. The board holds still; only the night face
+     * (SAVER) travels. */
+    for (uint32_t t = SC_GUARD_DIM_AFTER_MS + 1u; t < SC_GUARD_SAVER_AFTER_MS; t += 250u) {
+        assert(sc_guard_update(&g, t) == SC_GUARD_DIM);
+        assert(g.dx == 0 && g.dy == 0);
+    }
     assert(sc_guard_update(&g, SC_GUARD_SAVER_AFTER_MS + 1u) == SC_GUARD_SAVER);
     assert(sc_guard_update(&g, SC_GUARD_DEEP_AFTER_MS + 1u) == SC_GUARD_DEEP);
 
@@ -198,12 +206,78 @@ static void test_guard(void)
     assert(!sc_guard_take_wash(&w, SC_GUARD_WASH_PERIOD_MS + 1000u));
 }
 
+/* S赛临时工单：扁平数组、过期即丢、标记位不占联赛槽。 */
+static void test_parse_extra(void)
+{
+    char *json = load("extra_events.json");
+    sc_match_t out[SC_MAX_MATCHES];
+    const int n = sc_parse_extra(json, strlen(json), out, SC_MAX_MATCHES);
+    assert(n == 1); /* 第二条 expires 在 2020，必须被丢 */
+
+    assert(strcmp(out[0].home_name, "桑托斯") == 0);
+    assert(strcmp(out[0].away_name, "克鲁塞罗") == 0);
+    assert(strcmp(out[0].home_abbr, "SAN") == 0);
+    assert(strcmp(out[0].away_abbr, "CRU") == 0);
+    assert(out[0].league_idx == SC_EXTRA_LEAGUE_IDX);
+    /* SC_TAG_CAP=10 字节，中文三字节一字，"内马尔告别赛" 只留下 "内马尔" */
+    assert(strcmp(out[0].league_tag, "内马尔") == 0);
+    assert(out[0].home_score == 1 && out[0].away_score == 0);
+    assert(out[0].state == SC_STATE_LIVE);
+    assert(strcmp(out[0].detail, "67'") == 0);
+    assert(out[0].start_epoch > 0);
+    /* 临时工单接口：图、实时源、项目类型、主色、rev 必须原样进模型，
+     * 少一个渲染层就画不出真队徽，也开不了实时比分。 */
+    assert(strcmp(out[0].home_crest, "nmar-farewell-home") == 0);
+    assert(strcmp(out[0].away_crest, "nmar-farewell-away") == 0);
+    assert(out[0].feed[0] == '\0');
+    assert(out[0].rev == 1);
+    assert(out[0].sport == SC_SPORT_FOOTBALL);
+    assert(out[0].color_home != 0 && out[0].color_away != 0);
+    free(json);
+}
+
+/* 临时层并入 board：排最前，且不碰联赛位掩码。 */
+static void test_board_extra(void)
+{
+    sc_board_t b;
+    sc_board_init(&b);
+
+    char *json = load("extra_events.json");
+    sc_match_t list[SC_MAX_MATCHES];
+    const int n = sc_parse_extra(json, strlen(json), list, SC_MAX_MATCHES);
+    assert(n == 1);
+
+    /* 先塞一场联赛，确认 extra 不把它挤掉、也不会被它挤掉 */
+    sc_match_t lge;
+    memset(&lge, 0, sizeof(lge));
+    lge.minute = -1;
+    lge.ev_minute = -1;
+    lge.league_idx = 1;
+    lge.state = SC_STATE_LIVE;
+    snprintf(lge.home_name, sizeof(lge.home_name), "%s", "皇家马德里");
+    sc_board_merge_league(&b, 1, &lge, 1, 1000u);
+    assert(b.count == 1);
+
+    sc_board_merge_extra(&b, list, n, 2000u);
+    assert(b.count == 2);
+    assert(b.m[0].league_idx == SC_EXTRA_LEAGUE_IDX); /* 临时层在最前 */
+    assert(b.m[1].league_idx == 1);                   /* 联赛场次保留 */
+
+    /* 清空临时层（线上把文件改成 []），联赛场次必须还在 */
+    sc_board_merge_extra(&b, NULL, 0, 3000u);
+    assert(b.count == 1);
+    assert(b.m[0].league_idx == 1);
+    free(json);
+}
+
 int main(void)
 {
     test_teams();
     test_parse_live();
     test_parse_ft();
     test_parse_unrelated_and_empty();
+    test_parse_extra();
+    test_board_extra();
     test_board_and_goals();
     test_guard();
     printf("score_logic: ok\n");

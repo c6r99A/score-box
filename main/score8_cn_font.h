@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-#define SC8_CN_GLYPHS 216u
+#define SC8_CN_GLYPHS 6773u
 #define SC8_CN_CELLS_16 16
 extern const uint16_t sc8_cn_16[][16];
 

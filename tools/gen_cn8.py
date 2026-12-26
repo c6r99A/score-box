@@ -26,6 +26,27 @@ SIZES = (16, 12)
 THRESHOLD = 60
 
 
+def gb2312_chars() -> list[str]:
+    """Every hanzi GB2312 can encode -- 6763 of them.
+
+    The table used to hold only the characters the sources happen to spell,
+    which meant 216 glyphs and a hole for any club outside the eight built-in
+    sides. A temporary fixture ("赫尔城 vs 利物浦") then drew a blank cell where
+    the first hanzi should be, because a bitmap font has no fallback: no glyph
+    is no pixels. The score box is now a terminal for matches it has never heard
+    of, so the table has to cover the language, not the roster.
+    """
+    out = []
+    for cp in range(0x4E00, 0xA000):
+        ch = chr(cp)
+        try:
+            ch.encode("gb2312")
+        except UnicodeEncodeError:
+            continue
+        out.append(ch)
+    return out
+
+
 def collect_chars() -> list[str]:
     seen: dict[str, None] = {}
     paths = sorted(MAIN.glob("*.c")) + sorted(MAIN.glob("*.h"))
@@ -36,6 +57,8 @@ def collect_chars() -> list[str]:
         for ch in text:
             if ord(ch) > 0x2E7F:
                 seen.setdefault(ch, None)
+    for ch in gb2312_chars():
+        seen.setdefault(ch, None)
     return list(seen)
 
 

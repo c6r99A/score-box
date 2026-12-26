@@ -65,6 +65,7 @@ static void p2(mosaico_canvas_t *c, int x, int y, uint16_t col)
 
 static void blit44(mosaico_canvas_t *c, const uint16_t *src, int gx, int gy)
 {
+    if (!src) return;
     for (int y = 0; y < 44; ++y) {
         int x = 0;
         const uint16_t *row = src + y * 44;
@@ -95,18 +96,37 @@ static void crest44(mosaico_canvas_t *c, const char *id, const char *abbr,
     const uint16_t *src = (id && id[0]) ? sc_crest_get(id) : NULL;
 
     if (!src) {
-        r2(c, gx, gy, N, N, B_PANEL2);
+        /* No badge. This slot used to be filled with a flat grey square so the
+         * column never went empty; on the real panel that grey block reads as a
+         * defect -- the owner called it 疤 twice. A hairline ring plus the club's
+         * own letters occupies the same 44 cells, costs almost no light, and
+         * still says who is playing. */
+        const uint16_t ring = MOSAICO_COLOR565(0x2A303Au);
+        r2(c, gx, gy, N, 1, ring);
+        r2(c, gx, gy + N - 1, N, 1, ring);
+        r2(c, gx, gy, 1, N, ring);
+        r2(c, gx + N - 1, gy, 1, N, ring);
+
         const char *ch = (abbr && abbr[0]) ? abbr : name;
         if (ch && ch[0]) {
-            char one[8];
-            int len;
+            char tag[16];
+            int len = 0;
             const unsigned char u = (unsigned char)ch[0];
-            if (u < 0x80) { one[0] = ch[0]; len = 1; }
-            else if (u >= 0xE0) { one[0] = ch[0]; one[1] = ch[1]; one[2] = ch[2]; len = 3; }
-            else { one[0] = ch[0]; one[1] = ch[1]; len = 2; }
-            one[len] = '\0';
-            const int w = mixed2_width(one, 16, 2);
-            mixed2(c, gx + (N - w) / 2, gy + (N - 16) / 2, one, 16, 2, B_INK);
+            if (u < 0x80) {
+                while (len < 3 && ch[len] && (unsigned char)ch[len] < 0x80) {
+                    tag[len] = ch[len];
+                    ++len;
+                }
+            } else {
+                const int nb = (u >= 0xE0) ? 3 : 2;
+                for (int i = 0; i < nb && ch[i]; ++i) tag[len++] = ch[i];
+            }
+            tag[len] = '\0';
+            if (len > 0) {
+                const int cells = (u < 0x80) ? 12 : 14;
+                const int w = mixed2_width(tag, cells, 2);
+                mixed2(c, gx + (N - w) / 2, gy + (N - cells) / 2, tag, cells, 2, B_INK);
+            }
         }
         return;
     }
@@ -509,11 +529,13 @@ static uint16_t event_lamp(ev_t e)
 static const uint16_t *league_crest(uint8_t idx)
 {
     switch (idx) {
+    case 0: return sc8_crest_pl;
     case 1: return sc8_crest_laliga;
     case 2: return sc8_crest_bundes;
     case 3: return sc8_crest_ligue1;
     case 4: return sc8_crest_ucl;
-    default: return sc8_crest_pl;
+    /* S赛临时工单不属于任何一家，宁可留空也不冒充英超。 */
+    default: return NULL;
     }
 }
 
@@ -522,17 +544,19 @@ static const uint16_t *league_crest(uint8_t idx)
 static const uint16_t *league_mark(uint8_t idx)
 {
     switch (idx) {
+    case 0: return sc8_mk_pl;
     case 1: return sc8_mk_laliga;
     case 2: return sc8_mk_bundes;
     case 3: return sc8_mk_ligue1;
     case 4: return sc8_mk_ucl;
-    default: return sc8_mk_pl;
+    default: return NULL;
     }
 }
 
 void sc8_league_mark(mosaico_canvas_t *c, uint8_t idx, int gx, int gy)
 {
     const uint16_t *src = league_mark(idx);
+    if (!src) return;
     for (int y = 0; y < 12; ++y) {
         for (int x = 0; x < 12; ++x) p2(c, gx + x, gy + y, src[y * 12 + x]);
     }
@@ -610,8 +634,12 @@ void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m
     const int cx_l = PX0 + 8;
     const int cx_r = PX1 - 8 - CS;
 
-    crest44(c, m->home_id, m->home_abbr, m->home_name, cx_l, TOP1);
-    crest44(c, m->away_id, m->away_abbr, m->away_name, cx_r, TOP1);
+    /* 临时场没有 ESPN id，靠 crest 代号取图；有 id 的照旧走 id，所以这一行
+     * 对两类场次是同一句代码。 */
+    crest44(c, m->home_crest[0] ? m->home_crest : m->home_id,
+            m->home_abbr, m->home_name, cx_l, TOP1);
+    crest44(c, m->away_crest[0] ? m->away_crest : m->away_id,
+            m->away_abbr, m->away_name, cx_r, TOP1);
 
     {
         /* Abbreviations only: the 44-cell badge column cannot carry a full
@@ -652,24 +680,35 @@ void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m
         } else {
             char sc[16];
             snprintf(sc, sizeof(sc), "%d:%d", (int)m->home_score, (int)m->away_score);
-            const int gy = NAME_Y - SC8_GLYPH_H;
-            /* the only tooling an 8-bit cabinet had: a one-cell drop shadow */
-            {
-                int total = 0;
-                for (const char *p = sc; *p; ++p) {
-                    int idx = glyph_index(*p);
-                    if (idx >= 0) total += sc8_glyph_w[idx] + 2;
-                }
-                if (total > 0) total -= 2;
-                int x = mid - total / 2;
-                for (const char *p = sc; *p; ++p) {
-                    int idx = glyph_index(*p);
-                    if (idx < 0) continue;
-                    glyph(c, idx, x + 2, gy + 2, 1, MOSAICO_COLOR565(0x381A00u));
-                    x += sc8_glyph_w[idx] + 2;
-                }
-                scoreline(c, mid, gy, sc, 1, B_ORANGE);
+
+            /* 1:0 是常态，108:102 是篮球。先按全尺寸量一遍，放不下就整体
+             * 减半：缩字号比截断数字好，把 108 截成 08 是在撒谎。 */
+            const int room = cx_r - (cx_l + CS);
+            int full = 0;
+            for (const char *p = sc; *p; ++p) {
+                const int idx = glyph_index(*p);
+                if (idx >= 0) full += sc8_glyph_w[idx];
             }
+            const int step = (full > room) ? 2 : 1;
+            const int gh = (SC8_GLYPH_H + step - 1) / step;
+            const int gy = NAME_Y - gh;
+
+            int total = 0;
+            for (const char *p = sc; *p; ++p) {
+                const int idx = glyph_index(*p);
+                if (idx >= 0) total += (sc8_glyph_w[idx] + step - 1) / step + 2;
+            }
+            if (total > 0) total -= 2;
+
+            /* the only tooling an 8-bit cabinet had: a one-cell drop shadow */
+            int x = mid - total / 2;
+            for (const char *p = sc; *p; ++p) {
+                const int idx = glyph_index(*p);
+                if (idx < 0) continue;
+                glyph(c, idx, x + 2, gy + 2, step, MOSAICO_COLOR565(0x381A00u));
+                x += (sc8_glyph_w[idx] + step - 1) / step + 2;
+            }
+            scoreline(c, mid, gy, sc, step, B_ORANGE);
         }
     }
 
@@ -724,18 +763,27 @@ void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m
         }
     }
 
-    /* ---- turf ---- */
-    r2(c, 0, ST_BOT, BW, BH - ST_BOT, B_TURF);
-    for (int y = ST_BOT; y < BH; y += 8) r2(c, 0, y, BW, 4, B_TURF2);
-    r2(c, 0, ST_BOT + 20, BW, 2, B_INK);
+    /* ---- turf ----
+     * 篮球和斯诺克没有绿茵场，更没有球门网：一块平底加两条横线，记分牌还是
+     * 稳在同一张台面上，但不假装这是球场。画一片草地加一个球门，是老板隔着
+     * 客厅都能看出来的错。 */
+    if (m->sport == SC_SPORT_FOOTBALL) {
+        r2(c, 0, ST_BOT, BW, BH - ST_BOT, B_TURF);
+        for (int y = ST_BOT; y < BH; y += 8) r2(c, 0, y, BW, 4, B_TURF2);
+        r2(c, 0, ST_BOT + 20, BW, 2, B_INK);
 
-    {
-        const int gx = 174, gw = 64;
-        r2(c, gx, ST_BOT + 4, 2, BH - ST_BOT - 4, B_INK);
-        r2(c, gx + gw - 2, ST_BOT + 4, 2, BH - ST_BOT - 4, B_INK);
-        r2(c, gx, ST_BOT + 4, gw, 2, B_INK);
-        for (int y = ST_BOT + 8; y < BH; y += 3) r2(c, gx + 4, y, gw - 8, 1, B_NET);
-        for (int x = gx + 4; x < gx + gw - 4; x += 3) r2(c, x, ST_BOT + 8, 1, BH - ST_BOT - 8, B_NET);
+        {
+            const int gx = 174, gw = 64;
+            r2(c, gx, ST_BOT + 4, 2, BH - ST_BOT - 4, B_INK);
+            r2(c, gx + gw - 2, ST_BOT + 4, 2, BH - ST_BOT - 4, B_INK);
+            r2(c, gx, ST_BOT + 4, gw, 2, B_INK);
+            for (int y = ST_BOT + 8; y < BH; y += 3) r2(c, gx + 4, y, gw - 8, 1, B_NET);
+            for (int x = gx + 4; x < gx + gw - 4; x += 3) r2(c, x, ST_BOT + 8, 1, BH - ST_BOT - 8, B_NET);
+        }
+    } else {
+        r2(c, 0, ST_BOT, BW, BH - ST_BOT, MOSAICO_COLOR565(0x0A0E14u));
+        r2(c, 0, ST_BOT + 6, BW, 1, MOSAICO_COLOR565(0x1C222Cu));
+        r2(c, 0, BH - 8, BW, 1, MOSAICO_COLOR565(0x1C222Cu));
     }
 
     /* Before kickoff the panel already says "开赛在即" and the time; a second
@@ -767,8 +815,10 @@ void sc8_board_plain(mosaico_canvas_t *c, const sc_view_t *v,
     r2(c, BX0 + 6, BY0 + 6, BX1 - BX0 - 12, BY1 - BY0 - 12, B_PANEL);
 
     if (m) {
-        crest44(c, m->home_id, m->home_abbr, m->home_name, PX0 + 8, 46);
-        crest44(c, m->away_id, m->away_abbr, m->away_name, PX1 - 8 - CS, 46);
+        crest44(c, m->home_crest[0] ? m->home_crest : m->home_id,
+                m->home_abbr, m->home_name, PX0 + 8, 46);
+        crest44(c, m->away_crest[0] ? m->away_crest : m->away_id,
+                m->away_abbr, m->away_name, PX1 - 8 - CS, 46);
         const char *hn = m->home_abbr[0] ? m->home_abbr : m->home_name;
         const char *an = m->away_abbr[0] ? m->away_abbr : m->away_name;
         mixed2_center(c, PX0 + 8 + CS / 2, RULE - 16, hn, 14, 2, B_INK);

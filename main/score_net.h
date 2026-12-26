@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "score_model.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -48,6 +50,20 @@ void sc_crest_request(const char *espn_id);
 void sc_crest_step(void);
 int sc_crest_cached_count(void);
 void sc_crest_reset(void);
+
+/* ---- 临时场的实时源 -----------------------------------------------------
+ * 一条 S 赛的比分不能靠重发整份 events.json 来刷新：那份文件是所有场次共用
+ * 的，改它等于广播。所以每条临时场自带一个 feed 代号，端侧只拉它自己那份
+ * 小 JSON，30 秒一次，互不影响。
+ *
+ * 回调拿到的是这个场次的原始 JSON（顶层数组，第一条就是它自己），app 层用
+ * 同一套 sc_parse_extra 解析，rev 变大才替换。 */
+typedef void (*sc_net_feed_fn)(const char *match_id, const char *json, size_t len);
+void sc_net_set_feed_ingest(sc_net_feed_fn fn);
+
+/* app 每次合并完 board 调一次。只有 feed 非空、且还在进行中的场次会被排队；
+ * 已在排队的场次保留原来的计时，不会因为每帧同步而反复重置。 */
+void sc_net_sync_feeds(const sc_match_t *list, int n);
 
 #ifdef __cplusplus
 }

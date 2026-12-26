@@ -237,7 +237,27 @@ static int trim_relevant(sc_match_t *list, int n)
 
 void sc_app_ingest_at(uint8_t league_idx, const char *json, size_t len, uint32_t now_ms)
 {
-    if (league_idx >= SC_LEAGUE_COUNT || !json || len == 0) return;
+    if (!json || len == 0) return;
+
+    /* S赛临时工单：独立路径，不过 trim_relevant（那是按八大关注队筛的，
+     * 会把告别赛这类全丢掉），也不写联赛位掩码。 */
+    if (league_idx == SC_EXTRA_LEAGUE_IDX) {
+        const int en = sc_parse_extra(json, len, s_ingest_list, SC_MAX_MATCHES);
+        s_prev_board = s_writer;
+        sc_board_merge_extra(&s_writer, s_ingest_list, en, now_ms);
+        board_publish(&s_writer);
+
+        sc_goal_t goals[4];
+        const int found = sc_detect_goals(&s_prev_board, &s_writer, goals, 4);
+        for (int i = 0; i < found; ++i) goal_push(&goals[i]);
+        if (found > 0) kick_render();
+
+        /* 记录一变，进行中的临时场可能有新的 feed 代号 */
+        sc_net_sync_feeds(s_writer.m, s_writer.count);
+        return;
+    }
+
+    if (league_idx >= SC_LEAGUE_COUNT) return;
 
     int n = sc_parse_league(json, len, league_idx, s_ingest_list, SC_MAX_MATCHES);
     n = trim_relevant(s_ingest_list, n);
@@ -273,8 +293,64 @@ static uint32_t poller_ingest(uint8_t league_idx, const char *json, size_t len)
 {
     const uint32_t now = app_now_ms();
     sc_app_ingest_at(league_idx, json, len, now);
+    /* 临时工单不在联赛窗口表里，按直播档轮询即可，别去查 league 索引 */
+    if (league_idx == SC_EXTRA_LEAGUE_IDX) return SC_POLL_LIVE_MS;
     const uint32_t base = sc_league_poll_interval_ms(&s_writer, league_idx);
     return (base > SC_POLL_NEAR_MS && kickoff_is_near()) ? SC_POLL_NEAR_MS : base;
+}
+
+/* ---- 临时场的实时源 ------------------------------------------------------
+ *
+ * 一份 events.json 是所有场次共用的，改它等于给所有人广播。所以进行中的临时
+ * 场各自带一个 feed 代号，端侧只拉它自己那份几百字节的小文件，30 秒一次，改
+ * 错也只影响这一条。
+ *
+ * feed 里的身份字段一律不采纳：队名、缩写、队徽、主色、项目类型都由 events
+ * 那条记录说了算。这样一份"只报比分"的小文件永远不会把队徽冲掉。 */
+
+static void feed_overlay(sc_match_t *dst, const sc_match_t *src)
+{
+    dst->state = src->state;
+    dst->home_score = src->home_score;
+    dst->away_score = src->away_score;
+    dst->minute = src->minute;
+    if (src->detail[0]) {
+        /* snprintf 而非 strncpy：源串可能正好占满 19 字节，strncpy 会触发
+         * -Werror=stringop-truncation 把整包编译打断。 */
+        snprintf(dst->detail, sizeof(dst->detail), "%s", src->detail);
+    }
+    if (src->ev_kind) {
+        dst->ev_kind = src->ev_kind;
+        dst->ev_minute = src->ev_minute;
+        memcpy(dst->ev_team_id, src->ev_team_id, sizeof(dst->ev_team_id));
+    }
+    if (src->rev) dst->rev = src->rev;
+}
+
+static void app_feed_ingest(const char *match_id, const char *json, size_t len)
+{
+    if (!match_id || !match_id[0] || !json || len == 0) return;
+
+    const int n = sc_parse_extra(json, len, s_ingest_list, 1);
+    if (n <= 0) return;
+    const sc_match_t *src = &s_ingest_list[0];
+
+    for (int i = 0; i < s_writer.count; ++i) {
+        sc_match_t *m = &s_writer.m[i];
+        if (strcmp(m->id, match_id) != 0) continue;
+        /* rev 是唯一的新旧判据：没涨就是对方没改东西，重画一遍没意义 */
+        if (m->rev && src->rev && src->rev <= m->rev) return;
+
+        s_prev_board = s_writer;
+        feed_overlay(m, src);
+        board_publish(&s_writer);
+
+        sc_goal_t goals[4];
+        const int found = sc_detect_goals(&s_prev_board, &s_writer, goals, 4);
+        for (int k = 0; k < found; ++k) goal_push(&goals[k]);
+        if (found > 0) kick_render();
+        return;
+    }
 }
 
 /* ---- completion bookkeeping -------------------------------------------- */
@@ -511,7 +587,16 @@ bool sc_app_start(void)
 
     sc_alert_init();
     (void)sc_led_init();
+#ifndef SC_LED_HOST
+    /* The cabinet is full bleed: roof at row 0, pitch at the last row. The
+     * system status bar is 48 px tall and opaque, so on the real panel it ate
+     * the whole roof and sliced the KICK OFF strip in half. Hide it while the
+     * board owns the glass; the board carries its own dial and its own OFFLINE
+     * caption instead, and sc_app_stop() gives the bar back. */
+    (void)mosaico_rt_set_status_bar_visible(false);
+#endif
     sc_net_set_ingest(poller_ingest);
+    sc_net_set_feed_ingest(app_feed_ingest);
     (void)sc_net_start();
 
     /* First frame immediately: the surface must never show the placeholder. */
@@ -531,6 +616,11 @@ void sc_app_stop(void)
     sc_crest_reset();
     sc_alert_deinit();
     sc_led_deinit();
+#ifndef SC_LED_HOST
+    /* Hand the status bar back: the rest of the system (settings, control
+     * centre) expects the default chrome. */
+    (void)mosaico_rt_set_status_bar_visible(true);
+#endif
 #ifdef MOSAICO_PRODUCT_SCENE
     esp_gsp_handle_t ui = mosaico_gsp_product_ui();
     if (ui != NULL) {

@@ -30,12 +30,27 @@ extern "C" {
 #define SC_NAME_CAP   32
 #define SC_TAG_CAP    10
 #define SC_DETAIL_CAP 20
+/* Asset key for the temporary feed: a short slug, not a URL. The host part of
+ * both the badge and the live feed is fixed by the build (SC_EXTRA_IMG_BASE /
+ * SC_EXTRA_FEED_BASE), so a contributor only ever types "nmar-farewell-home"
+ * and cannot bend the client somewhere else. */
+#define SC_ASSET_KEY_CAP 24
 
 typedef enum {
     SC_STATE_PRE = 0,
     SC_STATE_LIVE,
     SC_STATE_FINAL,
 } sc_state_t;
+
+/* What the fixture is. Football keeps the stadium face; everything else has no
+ * pitch, no goal net and no goal cue, because a basketball game drawn on turf
+ * is a bug the owner can see from the sofa. */
+typedef enum {
+    SC_SPORT_FOOTBALL = 0,
+    SC_SPORT_BASKETBALL,
+    SC_SPORT_SNOOKER,
+    SC_SPORT_OTHER,
+} sc_sport_t;
 
 /* What the takeover screen is showing. Numbers are the wire values used by
  * sc_goal_t.kind and sc_view_t.goal_kind; 7 is deliberately not 4 so a red
@@ -85,6 +100,20 @@ typedef struct {
     int16_t ev_minute;           /* -1 when the feed gives no clock */
     uint8_t red_home;
     uint8_t red_away;
+
+    /* ---- 临时工单接口 (2026-12-23) ------------------------------------
+     * A match the contributor invents has no ESPN id, so the client cannot look
+     * anything up for it: the badge, the live number and the sport all have to
+     * arrive with the record. Empty strings mean "not supplied" and every
+     * consumer has to survive that, because a half-filled record is the normal
+     * case in the first ten minutes of a surprise fixture. */
+    char home_crest[SC_ASSET_KEY_CAP]; /* image key, "" -> initials shield */
+    char away_crest[SC_ASSET_KEY_CAP];
+    char feed[SC_ASSET_KEY_CAP];       /* live feed key, "" -> static record */
+    uint16_t rev;                      /* bumped by the contributor: newer wins */
+    uint8_t sport;                     /* sc_sport_t */
+    uint16_t color_home;               /* RGB565 accent, 0 -> derived default */
+    uint16_t color_away;
 } sc_match_t;
 
 typedef struct {
@@ -127,6 +156,20 @@ void sc_board_init(sc_board_t *b);
 /* Replace every match of `league_idx` with `list`, keeping other leagues. */
 void sc_board_merge_league(sc_board_t *b, uint8_t league_idx,
                            const sc_match_t *list, int count, uint32_t now_ms);
+
+/* ===== 2026-12-23 S赛临时工单层 =====
+ * 几年才一次的偶发赛事（告别赛/单场决赛/临时大赛）走独立通道：不进 k_urls、
+ * 不进 k_league_tags、不加 SC_LEAGUE_COUNT，因此不增加任何常驻联赛成本。
+ * 标记位取 SC_LEAGUE_COUNT（=5），它只当数据值比较，不索引任何数组；
+ * 1u<<5 = 32 仍在 live_mask(8bit) 范围内，不会污染联赛位。 */
+#define SC_EXTRA_LEAGUE_IDX ((uint8_t)SC_LEAGUE_COUNT)
+
+/* 解析 extra/events.json（顶层数组），过期条目直接丢弃。返回写入条数。 */
+int sc_parse_extra(const char *json, size_t len, sc_match_t *out, int cap);
+
+/* 用 extra 层整体替换 board 里的临时条目，并排在最前（偶发赛事要显眼）。 */
+void sc_board_merge_extra(sc_board_t *b, const sc_match_t *list, int count,
+                          uint32_t now_ms);
 int sc_board_live_count(const sc_board_t *b);
 int sc_board_count_state(const sc_board_t *b, int state);
 

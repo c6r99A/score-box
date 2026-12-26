@@ -171,6 +171,33 @@ void sc_board_merge_league(sc_board_t *b, uint8_t league_idx,
     recompute_live(b);
 }
 
+/* S赛临时工单层：整体替换临时条目，其余联赛原序不动。
+ * 临时层放最前——偶发赛事就该抢眼；不写 ok_mask/fetch_ms，因为它不是联赛。
+ * 单列一个函数而不是复用 sc_board_merge_league，是为了绝不动联赛数组与宏，
+ * 常驻五联赛的行为与成本保持逐字节不变。 */
+void sc_board_merge_extra(sc_board_t *b, const sc_match_t *list, int count,
+                          uint32_t now_ms)
+{
+    if (!b) return;
+
+    sc_match_t *buf = s_merge_buf;
+    int n = 0;
+    for (int i = 0; i < count && n < SC_MAX_MATCHES; ++i) {
+        buf[n] = list[i];
+        buf[n].league_idx = SC_EXTRA_LEAGUE_IDX;
+        ++n;
+    }
+    for (int i = 0; i < b->count && n < SC_MAX_MATCHES; ++i) {
+        if (b->m[i].league_idx == SC_EXTRA_LEAGUE_IDX) continue;
+        buf[n++] = b->m[i];
+    }
+
+    memcpy(b->m, buf, sizeof(sc_match_t) * (size_t)n);
+    b->count = (uint8_t)n;
+    b->updated_ms = now_ms;
+    recompute_live(b);
+}
+
 int sc_board_live_count(const sc_board_t *b)
 {
     if (!b) return 0;
@@ -279,7 +306,13 @@ static int16_t shift_amp(uint8_t mode)
          * 70 cells apart span 336 px, leaving (480-336)/2 = 72 px of travel on
          * each axis. Still 12x the wobble the owner rejected, and the whole
          * block now crosses 144 px of panel instead of smearing its edge. */
-        case SC_GUARD_DIM: return 90;
+        /* DIM holds the match board, and the board is full bleed: roof at the
+         * top edge, pitch at the bottom. Any travel at all pushes it off the
+         * panel, and a wrapped copy slices "利物浦" in half. A two-minute
+         * static dim is harmless; a dim page with half a word in it reads as a
+         * broken panel. So DIM does not move and the night face does the
+         * travelling. */
+        case SC_GUARD_DIM: return 0;
         case SC_GUARD_SAVER: return 72;
         case SC_GUARD_DEEP: return 180;
         default: return 4;
@@ -387,8 +420,10 @@ uint8_t sc_guard_update(sc_guard_t *g, uint32_t now_ms)
 
     /* While someone is watching, the board holds still: a drifting score card
      * under a glance reads as a faulty panel, not as a screen saver. The orbit
-     * only starts once the panel has gone idle. */
-    if (mode == SC_GUARD_NORMAL) {
+     * only starts once the panel has gone idle. DIM keeps the board as well and
+     * keeps it in place: the board is full bleed, so drifting it can only cut
+     * it. Only the small night face travels. */
+    if (mode == SC_GUARD_NORMAL || mode == SC_GUARD_DIM) {
         g->dx = 0;
         g->dy = 0;
         return g->mode;
