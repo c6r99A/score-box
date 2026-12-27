@@ -220,6 +220,18 @@ static void apply_http_date_header(const char *s)
     ESP_LOGW(SC_NET_TAG, "system clock set from HTTP Date -> epoch=%lld", (long long)epoch);
 }
 
+/* Harvest the Date header from any HTTP response that already succeeded on
+ * this board (e.g. ESPN score fetches). Uses zero extra network requests and
+ * works even when plain-HTTP probe URLs are blocked by the local router. */
+static void harvest_clock_from_client(esp_http_client_handle_t cli)
+{
+    if (clock_is_set() || !cli) return;
+    char *date_hdr = NULL;
+    if (esp_http_client_get_header(cli, "Date", &date_hdr) == ESP_OK && date_hdr) {
+        apply_http_date_header(date_hdr);
+    }
+}
+
 /* Plain HTTP carries no certificate time check, so it works even while the
  * board clock is stuck at 1970 and all HTTPS calls would fail validation. */
 static bool sync_clock_from_http(void)
@@ -232,7 +244,7 @@ static bool sync_clock_from_http(void)
     for (size_t i = 0; i < sizeof(k_time_urls) / sizeof(k_time_urls[0]); ++i) {
         esp_http_client_config_t cfg = {
             .url = k_time_urls[i],
-            .timeout_ms = 8000,
+            .timeout_ms = 4000,
             .buffer_size = 1024,
             .disable_auto_redirect = true,
         };
@@ -270,6 +282,7 @@ static int fetch_url(const char *url, char *buf, size_t cap)
     int total = 0;
     if (esp_http_client_open(cli, 0) != ESP_OK) goto done;
     (void)esp_http_client_fetch_headers(cli);
+    harvest_clock_from_client(cli);
     if (esp_http_client_get_status_code(cli) != 200) goto done;
 
     while ((size_t)total + 1u < cap) {

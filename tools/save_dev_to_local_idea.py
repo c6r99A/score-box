@@ -193,6 +193,7 @@ async def main() -> None:
     ap.add_argument("--bundle", help="optional system-update .irisfw to flash to ota_0 first")
     ap.add_argument("--name", help="ASCII IDEA name (default: keep pre-filled project name)")
     ap.add_argument("--boot-ota", action="store_true", help="after saving, restart board out of Vibe Mode to run ota_0")
+    ap.add_argument("--endpoint", help="optional explicit endpoint for system-update, e.g. tcp:192.168.31.206:19772 or COM3")
     args = ap.parse_args()
 
     if args.bundle:
@@ -215,27 +216,39 @@ async def main() -> None:
         # instead of falling back to another project like projects/claw.
         # Keep no --project flag: CLI forbids combining --bundle with --project.
         proj_dir = pathlib.Path(r"E:\esp\mosaico-vibe\products\score-box")
-        subprocess.run([
+        cmd = [
             idf_py, "-u", str(MOS_PY), "iris", "system-update",
             "--bundle", str(bundle), "--device-id", args.device_id, "--timeout", "900",
-        ], cwd=str(proj_dir), env=env, check=True, timeout=960)
+        ]
+        if args.endpoint:
+            cmd += ["--endpoint", args.endpoint]
+        subprocess.run(cmd, cwd=str(proj_dir), env=env, check=True, timeout=960)
         print("      Bundle flashed.", flush=True)
     else:
         print("[1/4] Using current dev build already in ota_0 (no bundle given).", flush=True)
 
     hub = IrisHub(instance_id="save-dev-local-idea")
     try:
-        print("[2/4] Connecting USB session and entering Vibe Mode...", flush=True)
-        await hub.start_usb_discovery(2.0, include_usb_serial_jtag=True)
+        print("[2/4] Connecting USB/mDNS/TCP session and entering Vibe Mode...", flush=True)
+        try:
+            await hub.start_mdns_discovery()
+        except Exception as e:
+            print(f"      mdns note: {str(e)[:100]}", flush=True)
+        await hub.add_tcp("192.168.31.206", 19772)
+        await hub.add_tcp("192.168.31.206", 19773)
+        try:
+            await hub.start_usb_discovery(2.0, include_usb_serial_jtag=True)
+        except Exception as e:
+            print(f"      usb discovery note: {str(e)[:100]}", flush=True)
         sess = None
         t0 = time.time()
-        while time.time() - t0 < 20:
+        while time.time() - t0 < 45:
             sess = get_ready_session(hub, args.device_id)
             if sess is not None:
                 break
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(1.5)
         if sess is None:
-            raise RuntimeError("device not found over USB (check cable and device_id)")
+            raise RuntimeError("device IRIS session not found (check board link state and device_id)")
 
         pn = getattr(sess.info, "project_name", "") or ""
         if pn != "vibe-mode":
