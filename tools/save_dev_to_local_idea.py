@@ -20,10 +20,9 @@ card labelled `mosaico_sc...` may be `mosaico_mini_box` (different application.i
 `mosaico_score_box`. Once saved and old dev duplicates removed, opening this local entry from
 「我的 IDEA」 keeps running the saved version even after you run other apps and come back.
 
-Python interpreter note: pick an IRIS runtime or IDF python that actually has Pillow —
-`<runtimes>\esp-iris\7aab752a83d59cd0\py3.13\Scripts\python.exe` or
-`E:\esp\idf-tools\python_env\idf6.2_py3.13_env\Scripts\python.exe` (some hashes such as
-`282c1f775f40dd38` lack PIL and raise ModuleNotFoundError).
+Python interpreter note: use an IRIS runtime python with BOTH zeroconf and Pillow, e.g.
+C:/Users/Administrator/AppData/Local/esp-mosaico/runtimes/esp-iris/7aab752a83d59cd0/py3.13/Scripts/python.exe
+(verified to work; hash 282c1f775f40dd38 lacks PIL and raises ModuleNotFoundError).
 
 Run with the IRIS runtime Python (has aiohttp + Pillow):
   C:\\Users\\Administrator\\AppData\\Local\\esp-mosaico\\runtimes\\esp-iris\\<hash>\\py3.13\\Scripts\\python.exe
@@ -208,7 +207,7 @@ async def main() -> None:
         env.setdefault("IDF_TOOLS_PATH", r"E:\esp\idf-tools")
         idf_py = os.environ.get("IDF_PYTHON") or sys.executable
         # Prefer IDF python for mosaico.py if running under IRIS runtime
-        cand_idf_py = pathlib.Path(r"E:\esp\idf-tools\python_env\idf6.2_py3.13_env\Scripts\python.exe")
+        cand_idf_py = Path(r"E:\esp\idf-tools\python_env\idf6.2_py3.13_env\Scripts\python.exe")
         if cand_idf_py.is_file():
             idf_py = str(cand_idf_py)
         subprocess.run([
