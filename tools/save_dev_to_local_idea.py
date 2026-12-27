@@ -222,8 +222,12 @@ async def main() -> None:
         ]
         if args.endpoint:
             cmd += ["--endpoint", args.endpoint]
-        subprocess.run(cmd, cwd=str(proj_dir), env=env, check=True, timeout=960)
-        print("      Bundle flashed.", flush=True)
+        r = subprocess.run(cmd, cwd=str(proj_dir), env=env, check=False, timeout=960)
+        print(f"      system-update CLI exit code: {r.returncode}", flush=True)
+        if r.returncode != 0:
+            raise SystemExit(42)
+        print("      Bundle flashed OK.", flush=True)
+
     else:
         print("[1/4] Using current dev build already in ota_0 (no bundle given).", flush=True)
 
@@ -310,3 +314,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+

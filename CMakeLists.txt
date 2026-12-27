@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-set(PROJECT_VER "1.1.9")
+set(PROJECT_VER "1.1.12")
 set(MOSAICO_PRODUCT_SCAFFOLD_REVISION_IMPLEMENTED 5)
 set(MOSAICO_BUILD_PROFILE "application" CACHE STRING
     "Application firmware")

@@ -62,6 +62,7 @@ idf_component_register(
         esp_iris
         nvs_flash
         esp_driver_rmt
+        esp_hal_usb
         ${_mosaico_product_private_requires})
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE

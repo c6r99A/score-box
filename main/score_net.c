@@ -405,7 +405,7 @@ static void net_task(void *arg)
         if (!worked) vTaskDelay(pdMS_TO_TICKS(200));
     }
     s_task = NULL;
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 bool sc_net_start(void)
@@ -422,8 +422,12 @@ bool sc_net_start(void)
         }
         /* 24 KB. Review found the 8 KB build dying with a Stack protection fault
          * inside this task while it parsed the ESPN JSON; TLS handshake alone
-         * already eats most of 8. Keep a wide margin instead of guessing. */
-        if (xTaskCreate(net_task, "score_net", 24576, NULL, 4, &s_task) != pdPASS) {
+         * already eats most of 8. Keep a wide margin instead of guessing.
+         * 1.1.11: 栈改放 PSRAM（与下方 score_crest 一致），把 24 KB 内部 RAM
+         * 留给 TinyUSB DMA 与 IRIS 控制链路，防止内部 RAM 挤占导致 USB IRIS
+         * 起不来、比分盒失去远程 enter_recovery 切 Vibe Mode 能力。 */
+        if (xTaskCreateWithCaps(net_task, "score_net", 24576, NULL, 4,
+                                &s_task, MALLOC_CAP_SPIRAM) != pdPASS) {
             s_task = NULL;
             return false;
         }

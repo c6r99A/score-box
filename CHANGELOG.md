@@ -2,13 +2,42 @@
 
 ## Unreleased
 
+## 1.1.12 — 2026-12-28
+
+**补齐 1.1.11 自愈盲区：USB 协议栈启动但未物理挂载（`tud_mounted()==false`，电脑端显示 `VID_0000` 描述符请求失败）时的 USB 控制器/PHY 硬复位自愈（不黑屏、不进深睡）。**
+
+- 实测根因补充：1.1.11 上板后 `esp_iris_is_started()` 已为真，但 USB 仍被电脑识别为 `USB\VID_0000&PID_0002`（设备描述符请求失败）。即便后续重进官方未改动的 Vibe Mode Recovery 和干净 `system-update` 复位，`VID_0000` 依旧存在；电脑端删除故障节点、重启 USB 根集线器乃至 PCI xHCI 主控均无效，证实根因是 S31 单 DWC USB 控制器/HS DMA/PHY 在之前 ROM 下载模式看门狗硬复位后进入了只有数字域掉电才能清除的残留状态（官方 `esp_iris_transport_usb.c` 注释明确：“S31's pinned SDK resets CPUs without resetting the HS USB DMA engine”）。而 `esp_iris_is_started()` 只代表协议栈任务已启动，不能代表物理链路已挂载。
+- 修法（`main.c` `iris_guard` 自愈，任务栈在 PSRAM）：
+  1. `!esp_iris_is_started()`：每 10s 重试幂等的 `mosaico_iris_start()`；
+  2. 已启动但 `tud_mounted()` 为假且持续约 60s：执行 `mosaico_iris_stop()` → `usb_utmi_ll_enable_bus_clock(false)` 关闭 USB OTG/UTMI 全部四路总线时钟并静置 1.5s → `usb_utmi_ll_enable_bus_clock(true)` 恢复时钟 → `usb_utmi_ll_reset_register()` 硬复位脉冲（AHB 总线、APB 总线、PHY 三路硬件复位线全走一遍）→ 50ms 后 `mosaico_iris_start()` 重新拉起并挂载。
+  3. 若持续未挂载，每约 65 秒再做一次上述硬复位循环，直到物理挂载成功为止。**不使用 CPU 深度睡眠**：实测调 `esp_deep_sleep_start()` 会把 `sleep_cpu/sleep_modes/sleep_gpio` 整套约 13KB 的 IRAM 休眠汇编代码链进固件导致内部 RAM 静态预算超限（299,986 > 294,912），而硬复位只增加几十字节静态占用、且在纯充电场景下也不会黑屏重启。
+- 同时收编 1.1.11 的 `net_task` 24 KB 栈迁 PSRAM（释放内部 RAM 给 TinyUSB DMA/IRIS）、1.1.10 的扩展板双路 6 灯点亮与限流、1.1.9 的 HTTPS `Date` 校时、1.1.8 的横幅常亮与不闪，以及未开赛 `HH:MM 开赛` 显示。
+
+## 1.1.11 — 2026-12-27
+
+**修复“比分盒跑起来后失去远程切 Vibe Mode 能力、每次推新版都要业主手动按按键”的应用层根因；完整收编 1.1.10 扩展板灯效与 1.1.9 时钟校准修复。**
+
+- 根因（对照官方源码核实）：比分盒是官方规定的 USB-only IRIS 应用（官方基线 `verify_product_baseline.py` 强制 `CONFIG_ESP_IRIS_TRANSPORT_TCP=n`，故 Wi-Fi 下不能走 IRIS 切模式，插数据线走 USB IRIS 才是官方远程切换通道）。而 `main.c` 原先只在 `app_main` 末尾调用一次 `mosaico_iris_start()`，一旦当时因内部 RAM/DMA 内存被业务任务挤占导致 IRIS/TinyUSB 启动失败，只打一条日志便永久放弃：USB `0x4002` 会话和 `enter_recovery` RPC 从此不再上线，电脑插着线也发不出切 Vibe Mode 指令。同时 `score_net.c` 的 `net_task` 用普通 `xTaskCreate` 抢占 24 KB 内部 RAM 栈（旁边的 `crest_task` 早已放 PSRAM），加剧内部 DMA 内存紧张。
+- 修法：①`main.c` 增加常驻 `iris_guard` 守护任务（栈放 PSRAM、15 秒巡检，利用官方 `mosaico_iris_start()` 线程安全且幂等特性），只要 `esp_iris_is_started()` 为假就自动重试拉起 IRIS，直到 USB 链路与 `enter_recovery` 就绪，绝不一次失败就放弃；②`net_task` 24 KB 栈改为 `xTaskCreateWithCaps(..., MALLOC_CAP_SPIRAM)` 并配套 `vTaskDeleteWithCaps(NULL)` 自退出，释放 24 KB 内部 RAM 给 TinyUSB DMA 与 IRIS 协议栈。
+- 本版完整包含 1.1.10 的「双槽 GPIO15+GPIO38 扩展板 6 灯点亮与限流」、1.1.9 的「从比分 HTTPS 响应 `Date` 头校时」、1.1.8 的「横幅/白框去频闪」与「未开赛显示 `HH:MM 开赛`」。
+- 恢复与刷入方式对齐官方 Vibe Mode Recovery 原则：通过官方 `system-update` 经 Vibe Mode（支持 Wi-Fi TCP 19772 IRIS）通道刷入，不再用 esptool 看门狗硬复位直写 `ota_0` 绕过启动契约（S31 看门狗复位会遗留 USB DMA 运行态导致 `VID_0000` 描述符失败）。
+
+## 1.1.10 — 2026-12-27
+
+**修复交互扩展板 6 颗灯进球/比分全灭（声音提醒正常、灯一颗不亮）；收编 1.1.9 时钟校准与不闪横幅修复。**
+
+- 用户真机反馈：第二个进球时比分盒有声音提醒，但扩展板上的灯一个都没亮。根因：①`score_led.c` 把交互子板 WS2812 数据脚硬编码为左插槽 `GPIO15`，而 BSP 官方映射 `bsp_subboard_map_gpio(slot, GPIO15)` 在右插槽对应的是 `GPIO38`（`subboard.c` 镜像对表 `{GPIO_NUM_15, GPIO_NUM_38}`）——插右槽时信号全发去了左槽空脚，灯自然全黑；②原实现未按官方驱动做亮度限流，全亮冲击瞬间最高 255 通道值易拉低插槽 3.3V 电源轨引起灯珠欠压复位；③手写 `copy_encoder` 符号数组换成官方验证过的 `bytes_encoder`（GRB 字节流 + `msb_first` + 每次写完 60us 复位锁存延时，与 `mp_subboards_esp.c` 完全一致）。
+- 修法：同时开两个 RMT TX 通道（左 `GPIO15`、右 `GPIO38`）同步下发相同的 6 灯 GRB 帧（用户把交互扩展板插左槽或右槽都能亮，无需手动选槽），`bytes_encoder` 10MHz 标准时序，亮度上限收敛至 `96/255`（约 37%，保护 `VCC_3V3` 轨不欠压又保证桌面清晰可见）；保留进球 1.5s 主队琥珀/客队青色追逐灯、红卡闪红、失点暗白闪，以及平时主 3 灯 + 客 3 灯的比分灯条（进几球亮几颗）。
+- 本版完整包含 1.1.9 的「从比分 HTTPS 响应 `Date` 头校时修 12:00 死表盘」、1.1.8 的「KICK OFF 横幅与外框去频闪」和「未开赛场次右下显示 `HH:MM 开赛`」。
+- 说明：1.1.9 虽编译通过并推 GitHub，但因板端 USB 设备描述符请求失败与 IRIS TCP 未监听，始终未能上板（1.1.8 上板后独立 HTTP 校时也未成功），直接由 1.1.10 取代上板验证；1.1.9 提交与标签保留作历史节点不回写。
+
 ## 1.1.9 — 2026-12-27
 
 **修复 1.1.8 上板后模拟时钟仍停 12:00：改为直接从已成功拉取的比分 HTTPS 响应头 `Date` 校准系统时钟。**
 
 - 真机实证：1.1.8 比分已能刷成直播态（考文垂 `0:1` 切尔西、`45' 上半场`），证明板上比分请求链路本身可用（ESP-IDF 当前配置未强制按系统时间拒绝证书 `notBefore`），但独立去连 `connect.rom.miui.com` / 百度 / QQ 的纯 HTTP 校时请求在本路由器网络下未成功，系统 `time(NULL)` 仍停在 1970，导致模拟时钟 `now_epoch()==0` 画 12:00 且轮询留在 10 分钟慢档。
 - 修法：`score_net.c` 新增 `harvest_clock_from_client()`，在 `fetch_url` 每次 `esp_http_client_fetch_headers()` 之后若系统时间未校准，直接读取该响应自带的 `Date` 头（RFC-1123 转 UTC epoch 后 `settimeofday`），**零额外网络请求**，比分拉通即自动校准时钟；纯 HTTP 兜底探测超时由 8s 缩至 4s 防止长时间占用网络任务。
-- 本版固件通过 `esptool` 底层串口下载通道写入 `ota_0`（`0x210000`）并写 `otadata`（`0x9000`）指定启动 `ota_0`，绕开板端已卡死的 IRIS 后台服务握手。
+- 落地记录：1.1.9 增量编译与打包成功、主机 `ctest` 2/2 通过，但板端进入 USB 描述符失败 + IRIS 端口关闭的卡死态，1.1.9 未实际上板，由上文的 1.1.10 合并灯板修复后一起上板。
 
 ## 1.1.8 — 2026-12-27
 

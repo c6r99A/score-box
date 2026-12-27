@@ -15,8 +15,9 @@
 extern "C" {
 #endif
 
-/* Binds the strip on the left module slot and paints it dark. Returns false if
- * the RMT channel could not be claimed; the box then simply runs without lights. */
+/* Arms both left-slot (GPIO15) and right-slot (GPIO38) WS2812 data lines and paints
+ * them dark, so the interaction board lights up in whichever slot it occupies.
+ * Returns false if no RMT channel could be claimed. */
 bool sc_led_init(void);
 void sc_led_deinit(void);
 

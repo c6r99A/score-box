@@ -7,20 +7,39 @@
 #include "driver/rmt_encoder.h"
 #include "driver/rmt_tx.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <string.h>
 
-#define LED_GPIO     15          /* WS2812 data line, left module slot */
-#define LED_COUNT    6u
-#define LED_RES_HZ   (10 * 1000 * 1000)   /* 1 tick = 0.1 us */
-#define LED_GAP_US   60u
+/* Official Interaction subboard WS2812 canonical left pin is GPIO15
+ * (mp_subboards_esp.c: bsp_subboard_map_gpio(bsp_slot, GPIO_NUM_15)); the BSP
+ * mirror table (bsp/onboard/subboard.c) maps it to GPIO38 on the right slot.
+ * 1.1.8/1.1.9 drove ONLY GPIO15, so an interaction board plugged into the
+ * right slot had power and chime working while all 6 lamps stayed dark.
+ * Drive BOTH slot WS2812 data lines with identical GRB frames so the 6 lamps
+ * light whichever slot the interaction board occupies. */
+#define LED_GPIO_LEFT   15
+#define LED_GPIO_RIGHT  38
+#define LED_CHAN_MAX    2
+#define LED_COUNT       6u
+#define LED_RES_HZ      (10 * 1000 * 1000)   /* 1 tick = 0.1 us */
+/* Keep peak channel duty bounded so 6 WS2812s do not sag the slot VCC_3V3 rail
+ * (official interact driver caps at 64/255; 96/255 stays well below brownout). */
+#define LED_BRIGHT_CAP  96u
 
 static const char *TAG = "score_led";
-static rmt_channel_handle_t s_chan;
-static rmt_encoder_handle_t s_copy;
-static rmt_symbol_word_t s_sym[LED_COUNT * 24u + 1u];
+static rmt_channel_handle_t s_chans[LED_CHAN_MAX];
+static int s_chan_count;
+static rmt_encoder_handle_t s_enc;
 static uint8_t s_rgb[LED_COUNT][3];
+
+static uint8_t scale_led_ch(uint8_t v)
+{
+    if (!v) return 0;
+    unsigned s = ((unsigned)v * LED_BRIGHT_CAP) / 255u;
+    return (uint8_t)(s ? s : 1u);
+}
 
 /* Home is amber, away is cyan: two hues a colour-blind eye still separates, and
  * both are cheap to drive at low duty. */
@@ -47,61 +66,67 @@ static uint32_t event_ms(int kind)
     }
 }
 
-static void encode(void)
-{
-    unsigned n = 0;
-    for (unsigned i = 0; i < LED_COUNT; ++i) {
-        const unsigned g = s_rgb[i][1], r = s_rgb[i][0], b = s_rgb[i][2];
-        const uint32_t v = (g << 16) | (r << 8) | b;
-        for (int bit = 23; bit >= 0; --bit) {
-            const bool one = ((v >> bit) & 1u) != 0;
-            s_sym[n].level0 = 1;
-            s_sym[n].duration0 = one ? 9 : 3;
-            s_sym[n].level1 = 0;
-            s_sym[n].duration1 = one ? 3 : 9;
-            ++n;
-        }
-    }
-    s_sym[n].level0 = 0;
-    s_sym[n].duration0 = LED_GAP_US * (LED_RES_HZ / 1000000u);
-    s_sym[n].level1 = 0;
-    s_sym[n].duration1 = 0;
-}
-
 static void paint(void)
 {
-    if (!s_chan) return;
-    encode();
+    if (s_chan_count == 0 || !s_enc) return;
+    uint8_t grb[LED_COUNT * 3u];
+    for (unsigned i = 0; i < LED_COUNT; ++i) {
+        grb[i * 3u + 0u] = scale_led_ch(s_rgb[i][1]); /* G */
+        grb[i * 3u + 1u] = scale_led_ch(s_rgb[i][0]); /* R */
+        grb[i * 3u + 2u] = scale_led_ch(s_rgb[i][2]); /* B */
+    }
     const rmt_transmit_config_t cfg = { .loop_count = 0 };
-    if (rmt_transmit(s_chan, s_copy, s_sym, sizeof(s_sym), &cfg) != ESP_OK) return;
-    (void)rmt_tx_wait_all_done(s_chan, 40);
+    for (int c = 0; c < s_chan_count; ++c) {
+        if (rmt_transmit(s_chans[c], s_enc, grb, sizeof(grb), &cfg) == ESP_OK) {
+            (void)rmt_tx_wait_all_done(s_chans[c], 50);
+        }
+        esp_rom_delay_us(60);   /* WS2812 reset latch */
+    }
+}
+
+static bool open_ws_chan(int gpio_num)
+{
+    const rmt_tx_channel_config_t ch = {
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .gpio_num = gpio_num,
+        .mem_block_symbols = 64,
+        .resolution_hz = LED_RES_HZ,
+        .trans_queue_depth = 2,
+    };
+    rmt_channel_handle_t h = NULL;
+    if (rmt_new_tx_channel(&ch, &h) != ESP_OK) {
+        ESP_LOGW(TAG, "no RMT TX channel for GPIO%d", gpio_num);
+        return false;
+    }
+    if (rmt_enable(h) != ESP_OK) {
+        rmt_del_channel(h);
+        return false;
+    }
+    s_chans[s_chan_count++] = h;
+    ESP_LOGI(TAG, "WS2812 output armed on GPIO%d", gpio_num);
+    return true;
 }
 
 bool sc_led_init(void)
 {
-    if (s_chan) return true;
-    const rmt_tx_channel_config_t ch = {
-        .clk_src = RMT_CLK_SRC_DEFAULT,
-        .gpio_num = LED_GPIO,
-        .mem_block_symbols = 64,
-        .resolution_hz = LED_RES_HZ,
-        .trans_queue_depth = 4,
-    };
-    if (rmt_new_tx_channel(&ch, &s_chan) != ESP_OK) {
+    if (s_chan_count > 0) return true;
+    if (!s_enc) {
+        const rmt_bytes_encoder_config_t be = {
+            .bit0 = { .level0 = 1, .duration0 = 3, .level1 = 0, .duration1 = 9 },
+            .bit1 = { .level0 = 1, .duration0 = 9, .level1 = 0, .duration1 = 3 },
+            .flags = { .msb_first = 1 },
+        };
+        if (rmt_new_bytes_encoder(&be, &s_enc) != ESP_OK) {
+            s_enc = NULL;
+            return false;
+        }
+    }
+    (void)open_ws_chan(LED_GPIO_LEFT);
+    (void)open_ws_chan(LED_GPIO_RIGHT);
+    if (s_chan_count == 0) {
+        rmt_del_encoder(s_enc);
+        s_enc = NULL;
         ESP_LOGW(TAG, "no RMT channel for the strip; running dark");
-        s_chan = NULL;
-        return false;
-    }
-    const rmt_copy_encoder_config_t ce = {};
-    if (rmt_new_copy_encoder(&ce, &s_copy) != ESP_OK) {
-        rmt_del_channel(s_chan);
-        s_chan = NULL;
-        return false;
-    }
-    if (rmt_enable(s_chan) != ESP_OK) {
-        rmt_del_encoder(s_copy);
-        rmt_del_channel(s_chan);
-        s_chan = NULL;
         return false;
     }
     memset(s_rgb, 0, sizeof(s_rgb));
@@ -111,11 +136,15 @@ bool sc_led_init(void)
 
 void sc_led_deinit(void)
 {
-    if (s_chan) {
-        rmt_disable(s_chan);
-        rmt_del_encoder(s_copy);
-        rmt_del_channel(s_chan);
-        s_chan = NULL;
+    for (int c = 0; c < s_chan_count; ++c) {
+        (void)rmt_disable(s_chans[c]);
+        (void)rmt_del_channel(s_chans[c]);
+        s_chans[c] = NULL;
+    }
+    s_chan_count = 0;
+    if (s_enc) {
+        rmt_del_encoder(s_enc);
+        s_enc = NULL;
     }
 }
 
@@ -146,7 +175,7 @@ void sc_led_goal(int side, uint32_t now_ms)
 
 void sc_led_tick(uint32_t now_ms)
 {
-    if (!s_chan) return;
+    if (s_chan_count == 0) return;
 
     const bool chasing = (s_goal_side >= 0) &&
                          (now_ms - s_goal_start < event_ms(s_ev_kind));
