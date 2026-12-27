@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.1.8 — 2026-12-27
+
+**取消单场事件横幅与外圈灯框的 380ms 黑白频闪，改为常亮状态灯，消除近距离观看眼疲劳。**
+
+- 用户实拍反馈 `KICK OFF` 顶部白框与外圈白边持续闪烁、看着眼睛疼。根因：`score8_board.c` 的 `event_banner()` 原本内置 `(now_ms / 380) & 1` 的亮灭切换，横幅整块（480×18）与外圈 2px 灯环（四角四条）每 380ms 在 `#E8EEF6` 高亮白与 `#101418` 近黑之间反转（合计上万像素），1.1.7 把该相位接入 `frame_signature` 后它从“平时被节流冻住”变成常态连续频闪（周期 760ms，约 1.3 次/秒）。
+- 修法不是简单调慢频率（大面积亮块慢闪同样累眼），而是**彻底取消横幅与四周灯框的时间闪烁**：`KICK OFF` / `FULL TIME` / `HALF TIME` 等事件横幅恒为常亮灯色底 + 深色字，外圈 2px 灯环恒为常亮灯色；真正的瞬时事件提醒交由进球 8 秒动画、震动、音效和板载灯带承担（符合工业 HMI“常态常亮、闪烁仅限瞬时报警”规范与 WCAG 舒适性原则）。
+- `frame_signature` 移除 `vis==1` 的 380ms 横幅相位项；顺带把 `row_board` LIVE 小绿点（2×2 像素点，500ms）相位条件收紧到实际绘制它的 `vis==2 || vis==3` 场景（原先 `vis==1` 单场无此点也被多余触发重绘）。
+- 回归测试 `test_app_time_driven_redraw` 改为断言：单场 `KICK OFF` 在非分钟边界、无网络 ingest 的 5.8 秒窗口内帧缓冲像素变化次数**严格为 0**（旧断言要求 ≥6 次闪烁变化）。
+- **修复开球时间已过仍卡 `KICK OFF 0:0 未开赛` 且模拟时钟死停 12:00 的时钟源故障（业主 22:02 实拍反馈，考文垂 22:00 开球到 22:05 仍未开赛）**：
+  - 根因链：SDK 默认 SNTP 只连单一 `ntp.aliyun.com`（UDP 123），在本网络未同步成功 → 系统 `time(NULL)` 停在 1970；同时 `mosaico_board_clock_snapshot()` 在 `board_clock_init` 未置 `s_initialized` 时也直接返回 false，导致 `now_epoch()` 恒返回 0（真机时钟针恒指 12:00、`soon` 窗口失效、`kickoff_is_near()` 恒 false → 轮询不进入 60 秒临近档而留在 10 分钟档）；更致命的是 `time(NULL)` 为 1970 时 HTTPS 证书有效期（`notBefore` 2026）校验失败，形成「UDP NTP 不通 → 时钟 1970 → HTTPS 被拒 → 一直画旧缓存比分」闭环。
+  - 修法：①`score_net.c` 新增纯 HTTP `Date` 响应头校时（首选 `http://connect.rom.miui.com/generate_204` 204 直连，备选百度/QQ，无需 TLS 证书时间，RFC-1123 解析后 `settimeofday`），`net_task` 在线且 `time(NULL)` 未达现代 epoch 时先校时（失败每 60s 重试），并把 `link_online()` 检查移到清除 `s_refresh` 之前防止离线吞掉手动刷新；②`score_app.c` 的 `now_epoch()` / `tz_offset_sec()` 改为直接读 `time(NULL)` 与 `localtime_r`/`gmtime_r`（时区 `CST-8` 兜底 +8h），不再依赖 `mosaico_board_clock_snapshot` 的初始化状态。
+- **未开赛单场大屏直接显示几点开赛（业主同日拍板）**：原单场 `sc8_board_face` 下半区右侧对未开赛场次只画 `--'` + `未开赛`，用户看不出几点开球；现改为当 `start_epoch > 0` 且未进入 30 分钟临场窗口（临场窗口中间大字本就显示开球时刻）时，在右下信息位列按用户本地时区直接显示 `HH:MM` + `开赛`（与多场卡片 `state_line` 的时区换算一致）；`start_epoch` 缺失时才回退 `--'` / `未开赛`。
+
 ## 1.1.7 — 2026-12-27
 
 **修屏保黑到像关机、进球动画被冻结不播、表盘分针与闪烁停更；平滑漂移并保证屏保像素零裁切。**

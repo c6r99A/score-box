@@ -460,7 +460,7 @@ static void clock_face(mosaico_canvas_t *c, int cx, int cy, int r, int hh, int m
  *
  * The strip colour is the panel lamp. KICK OFF and FT are white, a goal is
  * green, a red card is red, a penalty is yellow, half time is orange. The
- * strip blinks its lamp every 380 ms (matching frame_signature's phase term).
+ * lamp (strip + perimeter ring) is held steady and never blinks (1.1.8).
  */
 typedef enum {
     EV_NONE = 0,
@@ -563,13 +563,20 @@ void sc8_league_mark(mosaico_canvas_t *c, uint8_t idx, int gx, int gy)
 }
 
 static void event_banner(mosaico_canvas_t *c, const sc_view_t *v, ev_t e){
+    (void)v; /* no time-based blinking on the event banner */
     const char *tag = event_tag(e);
     if (!tag) return;
     const uint16_t lamp = event_lamp(e);
-    const bool lit = ((v->now_ms / 380u) & 1u) == 0;
 
-    /* the strip: two cells of lamp at the edges, dark body, lamp text */
-    r2(c, 0, 2, BW, 18, lit ? lamp : MOSAICO_COLOR565(0x101418u));
+    /* Steady lamp, never strobe: the old 380 ms blink inverted >10,000 pixels
+     * between #E8EEF6 and near-black on BOTH the full-width top strip and the
+     * 2 px perimeter lamp ring around the glass. At close viewing distance on an
+     * AMOLED panel that caused real eye strain (reported 2026-12-27). Pre-match,
+     * HT and FT states hold their lamp steady; transient goals/cards already
+     * have the 8 s takeover animation, haptics and LED bar. */
+
+    /* the strip: full lamp body with dark tag text, held steady */
+    r2(c, 0, 2, BW, 18, lamp);
     r2(c, 0, 20, BW, 2, MOSAICO_COLOR565(0x101418u));
 
     {
@@ -577,16 +584,14 @@ static void event_banner(mosaico_canvas_t *c, const sc_view_t *v, ev_t e){
         const int w = (int)strlen(tag) * 6 * sc - sc;
         const int x = (BW - w) / 2;
         const int y = 2 + (18 - 7 * sc) / 2;
-        const uint16_t ink = lit ? MOSAICO_COLOR565(0x0A0E14u) : lamp;
-        a5_text_left(c, x, y, tag, sc, ink);
+        a5_text_left(c, x, y, tag, sc, MOSAICO_COLOR565(0x0A0E14u));
     }
 
-    /* a lamp ring around the whole cabinet, so the colour reaches the edge of
-     * the glass and the light is not only inside the frame */
-    r2(c, 0, 0, BW, 2, lit ? lamp : MOSAICO_COLOR565(0x101418u));
-    r2(c, 0, BH - 2, BW, 2, lit ? lamp : MOSAICO_COLOR565(0x101418u));
-    r2(c, 0, 0, 2, BH, lit ? lamp : MOSAICO_COLOR565(0x101418u));
-    r2(c, BW - 2, 0, 2, BH, lit ? lamp : MOSAICO_COLOR565(0x101418u));
+    /* steady accent ring around the glass edge, no luminance flashing */
+    r2(c, 0, 0, BW, 2, lamp);
+    r2(c, 0, BH - 2, BW, 2, lamp);
+    r2(c, 0, 0, 2, BH, lamp);
+    r2(c, BW - 2, 0, 2, BH, lamp);
 }
 
 /* ---- the board ----------------------------------------------------------- */
@@ -727,12 +732,26 @@ void sc8_board_face(mosaico_canvas_t *c, const sc_view_t *v, const sc_match_t *m
     blit44(c, league_crest(m->league_idx), 74, 132);
 
     if (!soon) {
-        char mnt[8];
-        if (m->minute >= 0) snprintf(mnt, sizeof(mnt), "%d'", (int)m->minute);
-        else snprintf(mnt, sizeof(mnt), "--'");
-        const char *half = (m->minute >= 0 && m->minute <= 45) ? "上半场"
-                         : (m->minute >= 0) ? "下半场"
-                         : (m->state == SC_STATE_PRE) ? "未开赛" : "完场";
+        char mnt[16];
+        const char *half;
+        if (m->state == SC_STATE_PRE && m->start_epoch > 0) {
+            /* Pre-match: "--' 未开赛" tells the viewer nothing. Put the actual
+             * local kickoff wall time here (e.g. "23:00 开赛"), same timezone
+             * conversion as state_line() on multi-match cards. */
+            const int64_t local = m->start_epoch + (int64_t)v->tz_offset_sec;
+            int kh = (int)((local / 3600) % 24);
+            int km = (int)((local / 60) % 60);
+            if (kh < 0) kh += 24;
+            if (km < 0) km += 60;
+            snprintf(mnt, sizeof(mnt), "%02d:%02d", kh, km);
+            half = "开赛";
+        } else {
+            if (m->minute >= 0) snprintf(mnt, sizeof(mnt), "%d'", (int)m->minute);
+            else snprintf(mnt, sizeof(mnt), "--'");
+            half = (m->minute >= 0 && m->minute <= 45) ? "上半场"
+                 : (m->minute >= 0) ? "下半场"
+                 : (m->state == SC_STATE_PRE) ? "未开赛" : "完场";
+        }
 
         /* minute and half sit on one baseline: the small dot matrix is 21 cells
          * tall, the 12-cell hanzi rides its last 12, so both end at 158. The

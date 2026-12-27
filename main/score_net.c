@@ -157,6 +157,10 @@ void sc_net_sync_feeds(const sc_match_t *list, int n) { (void)list; (void)n; }
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
 #include "mosaico_board.h"
+#include <sys/time.h>
+#include <time.h>
+
+#define SC_CLOCK_VALID_EPOCH 1700000000 /* 2023-11-14 UTC */
 
 #define SC_NET_BUF_BYTES (192u * 1024u)
 #define SC_NET_RETRY_MS  120000u
@@ -180,6 +184,74 @@ static bool link_online(void)
     mosaico_board_network_snapshot_t snap;
     return mosaico_board_network_snapshot(&snap) &&
            snap.state == MOSAICO_BOARD_NETWORK_ONLINE;
+}
+
+static bool clock_is_set(void)
+{
+    return (int64_t)time(NULL) >= (int64_t)SC_CLOCK_VALID_EPOCH;
+}
+
+static void apply_http_date_header(const char *s)
+{
+    /* RFC 7231 IMF-fixdate, e.g. "Sun, 27 Dec 2026 14:05:30 GMT" (GMT/UTC). */
+    if (!s) return;
+    const char *comma = strchr(s, ',');
+    if (!comma) return;
+    int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
+    char mon[4] = {0};
+    if (sscanf(comma + 1, "%d %3s %d %d:%d:%d", &day, mon, &year, &hh, &mm, &ss) != 6) return;
+    static const char k_mon[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *mp = strstr(k_mon, mon);
+    if (!mp || (mp - k_mon) % 3 != 0) return;
+    if (day < 1 || day > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60) return;
+    if (year < 2023) return;
+    const int month = (int)(mp - k_mon) / 3 + 1;
+    const int y = year - (month <= 2);
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const int mp2 = (month + 9) % 12;
+    const unsigned doy = (unsigned)((153 * mp2 + 2) / 5 + day - 1);
+    const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    const int64_t days = (int64_t)era * 146097 + (int64_t)doe - 719468;
+    const int64_t epoch = days * 86400 + hh * 3600 + mm * 60 + ss;
+    if (epoch < SC_CLOCK_VALID_EPOCH) return;
+    struct timeval tv = { .tv_sec = (time_t)epoch, .tv_usec = 0 };
+    settimeofday(&tv, NULL);
+    ESP_LOGW(SC_NET_TAG, "system clock set from HTTP Date -> epoch=%lld", (long long)epoch);
+}
+
+/* Plain HTTP carries no certificate time check, so it works even while the
+ * board clock is stuck at 1970 and all HTTPS calls would fail validation. */
+static bool sync_clock_from_http(void)
+{
+    static const char *const k_time_urls[] = {
+        "http://connect.rom.miui.com/generate_204",
+        "http://www.baidu.com",
+        "http://www.qq.com",
+    };
+    for (size_t i = 0; i < sizeof(k_time_urls) / sizeof(k_time_urls[0]); ++i) {
+        esp_http_client_config_t cfg = {
+            .url = k_time_urls[i],
+            .timeout_ms = 8000,
+            .buffer_size = 1024,
+            .disable_auto_redirect = true,
+        };
+        esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+        if (!cli) continue;
+        bool ok = false;
+        if (esp_http_client_open(cli, 0) == ESP_OK) {
+            (void)esp_http_client_fetch_headers(cli);
+            char *date_hdr = NULL;
+            if (esp_http_client_get_header(cli, "Date", &date_hdr) == ESP_OK && date_hdr) {
+                apply_http_date_header(date_hdr);
+                ok = clock_is_set();
+            }
+        }
+        esp_http_client_close(cli);
+        esp_http_client_cleanup(cli);
+        if (ok) return true;
+    }
+    return false;
 }
 
 static int fetch_url(const char *url, char *buf, size_t cap)
@@ -246,11 +318,23 @@ static void net_task(void *arg)
     const uint32_t t0 = tick_ms();
     for (int i = 0; i < SC_LEAGUE_COUNT; ++i) due[i] = t0;
     uint32_t extra_due = t0;
+    uint32_t clock_due = t0;
 
     while (!s_stop) {
         if (!s_buf) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
+        }
+        if (!link_online()) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+        const uint32_t loop_now = tick_ms();
+        if (!clock_is_set() && (int32_t)(loop_now - clock_due) >= 0) {
+            clock_due = loop_now + 60000u;
+            if (!sync_clock_from_http()) {
+                ESP_LOGW(SC_NET_TAG, "HTTP Date clock sync failed, retry in 60s");
+            }
         }
         if (s_refresh) {
             s_refresh = false;

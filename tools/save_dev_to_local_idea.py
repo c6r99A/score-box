@@ -210,10 +210,15 @@ async def main() -> None:
         cand_idf_py = pathlib.Path(r"E:\esp\idf-tools\python_env\idf6.2_py3.13_env\Scripts\python.exe")
         if cand_idf_py.is_file():
             idf_py = str(cand_idf_py)
+        # cwd must be the score-box project dir so resolve_project() picks
+        # score-box's .gateway (which holds our board's pairing credentials)
+        # instead of falling back to another project like projects/claw.
+        # Keep no --project flag: CLI forbids combining --bundle with --project.
+        proj_dir = pathlib.Path(r"E:\esp\mosaico-vibe\products\score-box")
         subprocess.run([
             idf_py, "-u", str(MOS_PY), "iris", "system-update",
             "--bundle", str(bundle), "--device-id", args.device_id, "--timeout", "900",
-        ], cwd=str(SDK_ROOT.parent), env=env, check=True, timeout=960)
+        ], cwd=str(proj_dir), env=env, check=True, timeout=960)
         print("      Bundle flashed.", flush=True)
     else:
         print("[1/4] Using current dev build already in ota_0 (no bundle given).", flush=True)

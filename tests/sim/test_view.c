@@ -712,9 +712,11 @@ static void test_app_time_driven_redraw(void)
     assert(clock_redraws >= 1);
     assert(prev_h != h_clock0);
 
-    /* 2. Single-match event banner (KICK OFF) 380 ms blink in NORMAL without
-     * ingest. pre fixture kickoff is at epoch 1800 s, so at epoch 2000 s
-     * delta=-200 s it is outside the "soon" window and event_banner draws. */
+    /* 2. Single-match event banner (KICK OFF) and perimeter lamp ring are STEADY
+     * in NORMAL without ingest (no 380 ms strobe that strains eyes). pre fixture
+     * kickoff is at epoch 1800 s, so at epoch 2000 s delta=-200 s it is outside
+     * the "soon" window and event_banner draws. Window 2000..2006 s stays inside
+     * one clock minute (1980..2040) so minute hand also stays still. */
     char *pre = load("espn_esp1_pre.json");
     sc_app_test_set_now(2000000u);
     sc_app_ingest_at(1, pre, strlen(pre), 2000000u);
@@ -735,7 +737,7 @@ static void test_app_time_driven_redraw(void)
         prev_h = h;
     }
     assert(sc_app_guard_mode() == SC_GUARD_NORMAL);
-    assert(live_changes >= 6); /* ~12+ expected from 380 ms blink; was ~0 before */
+    assert(live_changes == 0); /* steady banner + ring: zero pixel changes without data/time crossing */
 
     /* 3. Goal takeover animates instead of freezing on frame 0 for 8 seconds. */
     sc_app_test_set_now(2010000u);

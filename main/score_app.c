@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "mosaico_runtime.h"
 #include "score_alert.h"
@@ -110,17 +111,30 @@ static uint32_t app_now_ms(void)
 
 static int64_t now_epoch(void);
 
+#ifdef ESP_PLATFORM
+static void ensure_tz_once(void)
+{
+    static bool done = false;
+    if (!done) {
+        /* board_clock defaults to CST-8; keep an explicit safe China fallback
+         * for localtime_r without clobbering an existing TZ setting. */
+        setenv("TZ", "CST-8", 0);
+        tzset();
+        done = true;
+    }
+}
+#endif
+
 static int32_t tz_offset_sec(void)
 {
 #ifdef ESP_PLATFORM
-    mosaico_board_clock_snapshot_t snap;
-    /* SNTP's own flag lags or never sets when UDP/123 to ntp.aliyun.com is
-     * filtered, even though HTTPS cert validation already proved time(NULL)
-     * holds a real modern epoch. Trust any plausible modern epoch, not just
-     * the SNTP callback flag. */
-    if (!mosaico_board_clock_snapshot(&snap) || snap.unix_time < 1700000000) return 0;
-    const int local_min = snap.local_time.tm_hour * 60 + snap.local_time.tm_min;
-    const int utc_min = (int)((snap.unix_time / 60) % 1440);
+    ensure_tz_once();
+    const time_t t = time(NULL);
+    if (t < 1700000000) return 8 * 3600;
+    struct tm local_tm, utc_tm;
+    if (!localtime_r(&t, &local_tm) || !gmtime_r(&t, &utc_tm)) return 8 * 3600;
+    const int local_min = local_tm.tm_hour * 60 + local_tm.tm_min;
+    const int utc_min = utc_tm.tm_hour * 60 + utc_tm.tm_min;
     int delta = local_min - utc_min;
     if (delta > 720) delta -= 1440;
     if (delta < -720) delta += 1440;
@@ -133,9 +147,13 @@ static int32_t tz_offset_sec(void)
 static int64_t now_epoch(void)
 {
 #ifdef ESP_PLATFORM
-    mosaico_board_clock_snapshot_t snap;
-    if (!mosaico_board_clock_snapshot(&snap) || snap.unix_time < 1700000000) return 0;
-    return snap.unix_time;
+    /* Read libc time(NULL) directly. mosaico_board_clock_snapshot() returns
+     * false whenever board_clock_init() did not set its own s_initialized flag
+     * (e.g. SNTP already initialised elsewhere), hiding a valid system clock.
+     * time(NULL) is set by SNTP or by score_net's plain-HTTP Date-header sync
+     * (which breaks the UDP/123 blocked -> 1970 -> HTTPS cert reject deadlock). */
+    const time_t t = time(NULL);
+    return (t >= 1700000000) ? (int64_t)t : 0;
 #else
     return (int64_t)s_test_now / 1000;
 #endif
@@ -710,8 +728,8 @@ static uint32_t sig_mix32(uint32_t x)
  * clock until the next network poll. Periods mirror the renderers:
  *  - goal takeover: 100 ms phase (redraws at every 200 ms app frame tick)
  *  - wall-clock minute hand + kickoff "soon" window: 1 s epoch tick
- *  - LIVE indicator dot: 500 ms blink (only when a live match is present)
- *  - single-match event banner: 380 ms blink (single visible match)
+ *  - LIVE indicator dot: 500 ms blink (row_board only, drawn for vis==2 or 3)
+ *  - single-match event banner & perimeter lamp ring: STEADY, no blink phase
  *  - quad page turn: 4500 ms (more than 4 visible matches)
  * SAVER's night face has no blinking parts and redraws on integer dx/dy moves. */
 static uint32_t frame_signature(uint32_t now_ms, uint8_t mode, bool goal_active)
@@ -727,11 +745,8 @@ static uint32_t frame_signature(uint32_t now_ms, uint8_t mode, bool goal_active)
     } else if (mode == SC_GUARD_NORMAL || mode == SC_GUARD_DIM) {
         const int64_t ep = now_epoch();
         time_sig = (ep > 0) ? (uint32_t)ep : 0u;
-        if (sc_board_live_count(&s_read) > 0) {
+        if ((vis == 2 || vis == 3) && sc_board_live_count(&s_read) > 0) {
             time_sig ^= ((now_ms / 500u) & 1u) * 0x9E3779B9u;
-        }
-        if (vis == 1) {
-            time_sig ^= ((now_ms / 380u) & 1u) * 0x85EBCA6Bu;
         }
         if (vis > 4) {
             time_sig ^= (now_ms / 4500u) * 0xC2B2AE35u;
