@@ -207,7 +207,7 @@ async def main() -> None:
         env.setdefault("IDF_TOOLS_PATH", r"E:\esp\idf-tools")
         idf_py = os.environ.get("IDF_PYTHON") or sys.executable
         # Prefer IDF python for mosaico.py if running under IRIS runtime
-        cand_idf_py = Path(r"E:\esp\idf-tools\python_env\idf6.2_py3.13_env\Scripts\python.exe")
+        cand_idf_py = pathlib.Path(r"E:\esp\idf-tools\python_env\idf6.2_py3.13_env\Scripts\python.exe")
         if cand_idf_py.is_file():
             idf_py = str(cand_idf_py)
         subprocess.run([
