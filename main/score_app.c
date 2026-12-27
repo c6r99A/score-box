@@ -108,11 +108,17 @@ static uint32_t app_now_ms(void)
 #endif
 }
 
+static int64_t now_epoch(void);
+
 static int32_t tz_offset_sec(void)
 {
 #ifdef ESP_PLATFORM
     mosaico_board_clock_snapshot_t snap;
-    if (!mosaico_board_clock_snapshot(&snap) || !snap.synchronized) return 0;
+    /* SNTP's own flag lags or never sets when UDP/123 to ntp.aliyun.com is
+     * filtered, even though HTTPS cert validation already proved time(NULL)
+     * holds a real modern epoch. Trust any plausible modern epoch, not just
+     * the SNTP callback flag. */
+    if (!mosaico_board_clock_snapshot(&snap) || snap.unix_time < 1700000000) return 0;
     const int local_min = snap.local_time.tm_hour * 60 + snap.local_time.tm_min;
     const int utc_min = (int)((snap.unix_time / 60) % 1440);
     int delta = local_min - utc_min;
@@ -128,7 +134,7 @@ static int64_t now_epoch(void)
 {
 #ifdef ESP_PLATFORM
     mosaico_board_clock_snapshot_t snap;
-    if (!mosaico_board_clock_snapshot(&snap) || !snap.synchronized) return 0;
+    if (!mosaico_board_clock_snapshot(&snap) || snap.unix_time < 1700000000) return 0;
     return snap.unix_time;
 #else
     return (int64_t)s_test_now / 1000;
@@ -688,6 +694,60 @@ static void drain_goals(uint32_t now_ms)
     }
 }
 
+static uint32_t sig_mix32(uint32_t x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+/* Dirty-frame signature. Every time-driven element drawn by sc8_render must
+ * be represented here: in NORMAL and DIM the drift offsets are dx=dy=0, so a
+ * signature built only from data counters freezes animations and the wall
+ * clock until the next network poll. Periods mirror the renderers:
+ *  - goal takeover: 100 ms phase (redraws at every 200 ms app frame tick)
+ *  - wall-clock minute hand + kickoff "soon" window: 1 s epoch tick
+ *  - LIVE indicator dot: 500 ms blink (only when a live match is present)
+ *  - single-match event banner: 380 ms blink (single visible match)
+ *  - quad page turn: 4500 ms (more than 4 visible matches)
+ * SAVER's night face has no blinking parts and redraws on integer dx/dy moves. */
+static uint32_t frame_signature(uint32_t now_ms, uint8_t mode, bool goal_active)
+{
+    int vis = 0;
+    for (int i = 0; i < s_read.count && i < SC_MAX_MATCHES; ++i) {
+        if (!(s_skip_mask & (1u << i))) ++vis;
+    }
+
+    uint32_t time_sig = 0;
+    if (goal_active) {
+        time_sig = now_ms / 100u;
+    } else if (mode == SC_GUARD_NORMAL || mode == SC_GUARD_DIM) {
+        const int64_t ep = now_epoch();
+        time_sig = (ep > 0) ? (uint32_t)ep : 0u;
+        if (sc_board_live_count(&s_read) > 0) {
+            time_sig ^= ((now_ms / 500u) & 1u) * 0x9E3779B9u;
+        }
+        if (vis == 1) {
+            time_sig ^= ((now_ms / 380u) & 1u) * 0x85EBCA6Bu;
+        }
+        if (vis > 4) {
+            time_sig ^= (now_ms / 4500u) * 0xC2B2AE35u;
+        }
+    }
+
+    const uint32_t h =
+        sig_mix32((uint32_t)(int32_t)s_guard.dx * 73856093u) ^
+        sig_mix32((uint32_t)(int32_t)s_guard.dy * 19349663u) ^
+        sig_mix32(s_read.updated_ms) ^
+        sig_mix32((uint32_t)mode ^ (goal_active ? 0x80000000u : 0u) ^
+                  ((uint32_t)s_skip_mask << 8)) ^
+        sig_mix32(time_sig);
+    return h ? h : 1u;
+}
+
 void sc_app_frame(uint32_t now_ms)
 {
     if (!s_running) return;
@@ -699,7 +759,8 @@ void sc_app_frame(uint32_t now_ms)
 
     const bool goal_active = s_goal_until != 0 && (int32_t)(s_goal_until - now_ms) > 0;
 
-    /* A match on screen keeps the panel legible; only the dim step applies. */
+    /* Live match, near kickoff or active goal: tracked for status reporting;
+     * auto guard tops out at SAVER for every state (never one-dot DEEP). */
     const bool busy = goal_active || sc_board_live_count(&s_read) > 0 ||
                       kickoff_is_near();
     sc_guard_set_busy(&s_guard, busy);
@@ -715,20 +776,13 @@ void sc_app_frame(uint32_t now_ms)
     }
     sc_led_tick(now_ms);
 
-    const uint32_t sig = ((uint32_t)(s_guard.dx + 64) << 24) ^
-                         ((uint32_t)(s_guard.dy + 64) << 16) ^
-                         ((uint32_t)mode << 8) ^
-                         (s_read.updated_ms * 2654435761u) ^
-                         (goal_active ? 0xA5A5u : 0u) ^
-                         s_skip_mask;
+    const uint32_t sig = frame_signature(now_ms, mode, goal_active);
     if (!s_need && sig == s_last_sig) return;
 
-    /* A full-screen wash clears retained charge before the next composition. */
-    if (sc_guard_take_wash(&s_guard, now_ms) && !goal_active) {
-        sc_render_black(&s_canvas);
-        canvas_present();
-    }
-
+    /* AMOLED protection comes from unlit pixels (SAVER is ~94-96% pure black)
+     * plus continuous drift. The old 60 s wash queued an all-black invalidate
+     * and overwrote it in the same tick before composition, so it never
+     * reached the panel; it has been removed. */
     render_now(now_ms, mode, goal_active);
     canvas_present();
     s_last_sig = sig;
@@ -765,6 +819,7 @@ void sc_app_event(uint16_t type, const void *payload, size_t payload_size)
         case MOSAICO_PRODUCT_EVENT_INVALIDATE:
         case MOSAICO_PRODUCT_EVENT_NETWORK:
         case MOSAICO_PRODUCT_EVENT_TIME_SYNC:
+        case MOSAICO_PRODUCT_EVENT_POWER:
         case MOSAICO_PRODUCT_EVENT_PANEL:
         case MOSAICO_PRODUCT_EVENT_MODE:
         case MOSAICO_PRODUCT_EVENT_STYLE:

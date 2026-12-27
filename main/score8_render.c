@@ -1118,10 +1118,10 @@ static void face_goal(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
 
 /* ---- entry ------------------------------------------------------------- */
 
-/* One composition, three brightnesses: NORMAL, DIM and SAVER all show the same
- * picture, the guard only takes light out of it. The saver used to be a second
- * design; the owner's verdict was blunt and correct -- a screen that rearranges
- * itself when it dims is a different page, not a sleeping one. */
+/* NORMAL draws the match board and DIM draws that exact same board with
+ * dim_adaptive() applied -- a dim page that rearranges itself is a different
+ * page, not a sleeping one. Only SAVER switches to the small face_night
+ * composition so the night face can travel without ever being cut. */
 static void face_board(mosaico_canvas_t *c, const sc_view_t *v, int ox, int oy)
 {
     int idx[SC_MAX_MATCHES];
@@ -1168,13 +1168,14 @@ static mosaico_canvas_t *frame_canvas(void)
     return &s_framec;
 }
 
-/* Where the composition actually sits. Sampled every fourth pixel: a bbox only
- * needs to know whether anything at all is lit near an edge, and a per-pixel
- * sweep of 230k cells every frame is not something a scoreboard should spend. */
+/* Exact bounding box of non-black pixels on the full-frame off-screen canvas
+ * (480x480 cells in row-major order, only computed on SAVER redraws). The old
+ * step=4 sampling could miss the outermost 1-3 lit columns and let pad=1 land
+ * ink on x=479 or clip up to 8 edge pixels. */
 static void content_bounds(const mosaico_canvas_t *cv,
                           int *bx0, int *by0, int *bx1, int *by1)
 {
-    const int step = 4;
+    const int step = 1;
     int x0 = cv->width, y0 = cv->height, x1 = -1, y1 = -1;
 
     for (int y = 0; y < cv->height; y += step) {
@@ -1273,12 +1274,15 @@ void sc8_render(mosaico_canvas_t *c, const sc_view_t *v)
     mosaico_canvas_t *cv = frame_canvas();
     if (!cv) {
         /* No scratch buffer: draw straight to the panel and lose the drift
-         * rather than show nothing. */
-        mosaico_canvas_clear(c, C8_BG);
+         * rather than show nothing. Keep the same face selection and dimming
+         * rules as the off-screen path. */
+        mosaico_canvas_clear(c, (mode == SC_GUARD_SAVER || mode == SC_GUARD_DEEP)
+                                ? MOSAICO_COLOR565(0x000000u) : C8_BG);
         if (v->goal_active) face_goal(c, v, 0, 0);
         else if (mode == SC_GUARD_DEEP) face_deep(c, v, 0, 0);
+        else if (mode == SC_GUARD_SAVER) face_night(c, v);
         else face_board(c, v, 0, 0);
-        if (dimmed) {
+        if (dimmed && mode == SC_GUARD_DIM) {
             dim_adaptive(c, sc_guard_dim_alpha(mode));
         }
         return;

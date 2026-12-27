@@ -5,10 +5,25 @@ No cloud review, no mosaico.ai upload, no local HTTP gateway child processes.
 Uses ESP-Iris public USB session APIs (IrisHub) + Vibe Mode's official menu:
   Vibe Mode -> 开发 -> 保存当前开发版 -> (name) -> GO -> 开发版本已就绪 -> 完成
 
-Same-name saves overwrite the same local IDEA entry in /nand/ideas/<hexcode>/ (verified on
-Vibe Mode 0.5.1: repeated save with name "mosaico_score_box" kept code dcf0f0 and directory
-count unchanged). Once saved, opening this local entry from 「我的 IDEA」 keeps running the
-saved version even after you run other apps and come back.
+Same-name save behaviour (Vibe Mode 0.5.1): an earlier save reused local ID dcf0f0, but
+2026-12-27 saves created NEW local IDs instead of overwriting (dcf0f0 -> d334fa -> d1bb1b),
+so after saving ALWAYS open 「我的 IDEA」 and verify how many local development cards exist.
+IMPORTANT: two superseded and current cards can BOTH display the exact same label
+(e.g. both `v1.1.7 | 11173 KiB`) while holding different binaries. To know which card is
+really the build you just flashed, compare `part-1.bin` `sha256` in
+`nand:ideas/<code>/current/firmware/manifest.json` against your built `mosaico_score_box.bin`.
+Then delete superseded same-name development cards via the detail page 「删除」 button
+(confirm dialog orange button at ~(240,285); verify the 6-char ID before tapping delete, and
+expect `DeviceFiles` list calls to return `busy` for ~30-40 s during NAND erase).
+Keep store cards (numeric IDs like 200493) and other projects' cards untouched — e.g. a local
+card labelled `mosaico_sc...` may be `mosaico_mini_box` (different application.id!), not
+`mosaico_score_box`. Once saved and old dev duplicates removed, opening this local entry from
+「我的 IDEA」 keeps running the saved version even after you run other apps and come back.
+
+Python interpreter note: pick an IRIS runtime or IDF python that actually has Pillow —
+`<runtimes>\esp-iris\7aab752a83d59cd0\py3.13\Scripts\python.exe` or
+`E:\esp\idf-tools\python_env\idf6.2_py3.13_env\Scripts\python.exe` (some hashes such as
+`282c1f775f40dd38` lack PIL and raise ModuleNotFoundError).
 
 Run with the IRIS runtime Python (has aiohttp + Pillow):
   C:\\Users\\Administrator\\AppData\\Local\\esp-mosaico\\runtimes\\esp-iris\\<hash>\\py3.13\\Scripts\\python.exe
@@ -34,7 +49,11 @@ import time
 from PIL import Image
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
-SDK_ROOT = SCRIPT_DIR.parents[2] / "sdk-upstream" / "mosaico-idea-sdk-main"
+_SDK_CANDIDATES = [
+    SCRIPT_DIR.parents[2] / "sdk-upstream" / "mosaico-idea-sdk-main",
+    pathlib.Path(r"E:\esp\mosaico-vibe\sdk-upstream\mosaico-idea-sdk-main"),
+]
+SDK_ROOT = next((p for p in _SDK_CANDIDATES if (p / "mosaico.py").is_file()), _SDK_CANDIDATES[0])
 MOS_PY = SDK_ROOT / "mosaico.py"
 TOOLS_DIR = SDK_ROOT / "third_party" / "esp-mosaico-utils" / "ESP-Iris" / "components" / "esp_iris" / "tools"
 sys.path.insert(0, str(TOOLS_DIR))

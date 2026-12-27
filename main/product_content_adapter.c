@@ -134,8 +134,12 @@ const mosaico_product_descriptor_t *product_descriptor_get(void)
         descriptor.capabilities = mosaico_product_manifest_contract.capabilities;
         descriptor.policy.frame_interval_ms = sc_app_frame_interval_ms();
         /* Monitoring must continue while the product is open, so system idle
-         * sleep never fires underneath it; the app-level guard owns the panel. */
-        descriptor.power.idle_sleep_policy = MOSAICO_PRODUCT_IDLE_SLEEP_NEVER;
+         * sleep never fires underneath it; the app-level guard owns the panel.
+         * IDLE_SLEEP_NEVER only clears the default timeout and still yields to
+         * a persisted user idle_sleep_minutes (which blacks the physical panel
+         * and pauses on_frame while the cached surface keeps showing a stale
+         * board). IDLE_SLEEP_DISABLED turns system idle sleep off outright. */
+        descriptor.power.idle_sleep_policy = MOSAICO_PRODUCT_IDLE_SLEEP_DISABLED;
     }
     return &descriptor;
 }

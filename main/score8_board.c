@@ -460,7 +460,7 @@ static void clock_face(mosaico_canvas_t *c, int cx, int cy, int r, int hh, int m
  *
  * The strip colour is the panel lamp. KICK OFF and FT are white, a goal is
  * green, a red card is red, a penalty is yellow, half time is orange. The
- * strip blinks at 2 Hz on the beat so a glance across the room catches it.
+ * strip blinks its lamp every 380 ms (matching frame_signature's phase term).
  */
 typedef enum {
     EV_NONE = 0,

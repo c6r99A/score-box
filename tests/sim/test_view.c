@@ -324,7 +324,7 @@ static void test_shift_and_dim(void)
     v.guard_mode = SC_GUARD_DIM;
     sc8_render(&ca, &v);
     const long bright_dim = brightness(fb_a);
-    /* DIM swaps to the short information page, which is dark by composition. */
+    /* DIM keeps the full match board and applies dim_adaptive(48). */
     assert(bright_dim < bright_normal);
 
     /* SAVER is the night face: the board's roof, cabinet, dial, pitch and
@@ -346,18 +346,24 @@ static void test_shift_and_dim(void)
         v.dx = 0;
         v.dy = 0;
         sc8_render(&ca, &v);
-        const long ink_home = brightness(fb_a);
 
-        const int OFF[][2] = { { -70, 0 }, { 70, 0 }, { 0, -70 }, { 0, 70 },
-                               { -70, -70 }, { 70, 70 } };
-        for (unsigned k = 0; k < sizeof(OFF) / sizeof(OFF[0]); ++k) {
-            v.dx = OFF[k][0];
-            v.dy = OFF[k][1];
-            sc8_render(&ca, &v);
-            const long ink_shift = brightness(fb_a);
-            /* clamped, not clipped: the picture is moved, nothing is sliced */
-            assert(ink_shift > ink_home * 9 / 10);
-            assert(ink_shift < ink_home * 11 / 10);
+        /* Exact lit-pixel count: clamping translates the night face and never
+         * loses a single pixel (content_bounds now scans every pixel). */
+        int lit_ref = 0;
+        for (int p = 0; p < SC_LCD_W * SC_LCD_H; ++p) {
+            if (fb_a[p] != 0) ++lit_ref;
+        }
+        for (int ox = -120; ox <= 120; ox += 20) {
+            for (int oy = -120; oy <= 120; oy += 20) {
+                int lit_move = 0;
+                v.dx = ox;
+                v.dy = oy;
+                sc8_render(&ca, &v);
+                for (int p = 0; p < SC_LCD_W * SC_LCD_H; ++p) {
+                    if (fb_a[p] != 0) ++lit_move;
+                }
+                assert(lit_move == lit_ref);
+            }
         }
         v.dx = 70;
         v.dy = -70;
@@ -562,8 +568,10 @@ static void test_app_flow(void)
 
     sc_app_test_set_now(1302000u);
     sc_app_frame(1302000u);
-    assert(sc_app_guard_mode() == SC_GUARD_DEEP);
-    dump_app("05_deep");
+    /* Past the legacy 10 min DEEP threshold the panel stays on the SAVER night
+     * face instead of dropping to one dark 4x4 dot on a black screen. */
+    assert(sc_app_guard_mode() == SC_GUARD_SAVER);
+    dump_app("05_saver_late");
 
     /* Half an hour before kickoff the cabinet announces the fixture instead of
      * printing a 0:0 for a match that has not started. */
@@ -663,6 +671,116 @@ static void test_extra_board(void)
     free(fb);
 }
 
+/* End-to-end app-frame tests for time-driven redraws: these failed on 1.1.6
+ * because frame_signature() ignored the clock and frame tick. */
+static uint32_t app_fb_hash(void)
+{
+    uint32_t h = 2166136261u;
+    for (int y = 0; y < SC_LCD_H; y += 2) {
+        for (int x = 0; x < SC_LCD_W; x += 2) {
+            h ^= sc_app_fb_pixel(x, y);
+            h *= 16777619u;
+        }
+    }
+    return h;
+}
+
+static void test_app_time_driven_redraw(void)
+{
+    char *live = load("espn_esp1_live.json");
+    char *goal = load("espn_esp1_goal.json");
+    char *empty = load("espn_empty.json");
+
+    /* 1. Wall-clock minute hand advances in NORMAL without any ingest. */
+    sc_app_test_set_now(118000u); /* epoch 118 s -> minute mm=1, flips at 120 s */
+    assert(sc_app_start());
+    sc_app_ingest_at(1, empty, strlen(empty), 118000u);
+    sc_app_frame(118000u);
+    const uint32_t h_clock0 = app_fb_hash();
+    const uint32_t updated0 = sc_app_board()->updated_ms;
+    int clock_redraws = 0;
+    uint32_t prev_h = h_clock0;
+    for (uint32_t t = 118200u; t <= 122000u; t += 200u) {
+        sc_app_test_set_now(t);
+        sc_app_frame(t);
+        const uint32_t h = app_fb_hash();
+        if (h != prev_h) ++clock_redraws;
+        prev_h = h;
+    }
+    assert(sc_app_guard_mode() == SC_GUARD_NORMAL);
+    assert(sc_app_board()->updated_ms == updated0); /* no network update happened */
+    assert(clock_redraws >= 1);
+    assert(prev_h != h_clock0);
+
+    /* 2. Single-match event banner (KICK OFF) 380 ms blink in NORMAL without
+     * ingest. pre fixture kickoff is at epoch 1800 s, so at epoch 2000 s
+     * delta=-200 s it is outside the "soon" window and event_banner draws. */
+    char *pre = load("espn_esp1_pre.json");
+    sc_app_test_set_now(2000000u);
+    sc_app_ingest_at(1, pre, strlen(pre), 2000000u);
+    sc_app_frame(2000000u); /* let guard advance to SAVER so tap wakes it */
+    sc_app_tap(240, 240);
+    sc_app_frame(2000000u);
+    assert(sc_app_board()->count == 1);
+    assert(sc_app_board()->m[0].state == SC_STATE_PRE);
+    assert(!sc_app_goal_flash_active());
+    assert(sc_app_guard_mode() == SC_GUARD_NORMAL);
+    int live_changes = 0;
+    prev_h = app_fb_hash();
+    for (uint32_t t = 2000200u; t <= 2006000u; t += 200u) {
+        sc_app_test_set_now(t);
+        sc_app_frame(t);
+        const uint32_t h = app_fb_hash();
+        if (h != prev_h) ++live_changes;
+        prev_h = h;
+    }
+    assert(sc_app_guard_mode() == SC_GUARD_NORMAL);
+    assert(live_changes >= 6); /* ~12+ expected from 380 ms blink; was ~0 before */
+
+    /* 3. Goal takeover animates instead of freezing on frame 0 for 8 seconds. */
+    sc_app_test_set_now(2010000u);
+    sc_app_ingest_at(1, live, strlen(live), 2010000u);
+    sc_app_frame(2010000u);
+    sc_app_test_set_now(2011000u);
+    sc_app_ingest_at(1, goal, strlen(goal), 2011000u);
+    sc_app_frame(2011000u);
+    assert(sc_app_goal_flash_active());
+    int goal_changes = 0;
+    prev_h = app_fb_hash();
+    for (uint32_t t = 2011200u; t <= 2015800u; t += 200u) {
+        sc_app_test_set_now(t);
+        sc_app_frame(t);
+        const uint32_t h = app_fb_hash();
+        if (h != prev_h) ++goal_changes;
+        prev_h = h;
+    }
+    assert(sc_app_goal_flash_active()); /* still inside the 8 s takeover */
+    assert(goal_changes >= 15); /* 200 ms ticks with 100 ms phase -> ~23; was 0 */
+
+    /* 4. Long idle with no match never enters DEEP, stays on lit SAVER text. */
+    sc_app_test_set_now(2017000u);
+    sc_app_tap(240, 240);
+    sc_app_ingest_at(1, empty, strlen(empty), 2017000u);
+    sc_app_frame(2017000u);
+    sc_app_test_set_now(2017000u + SC_GUARD_DEEP_AFTER_MS + 60000u);
+    sc_app_frame(2017000u + SC_GUARD_DEEP_AFTER_MS + 60000u);
+    assert(sc_app_guard_mode() == SC_GUARD_SAVER);
+    int lit = 0;
+    for (int y = 0; y < SC_LCD_H; y += 2) {
+        for (int x = 0; x < SC_LCD_W; x += 2) {
+            if (sc_app_fb_pixel(x, y) != 0) ++lit;
+        }
+    }
+    assert(lit > 1500); /* dim idle text visible, not a 4x4 dot (~16 px) */
+
+    sc_app_stop();
+    sc_app_deinit();
+    free(live);
+    free(goal);
+    free(empty);
+    free(pre);
+}
+
 int main(void)
 {
     test_shift_and_dim();
@@ -670,6 +788,7 @@ int main(void)
     test_badge_png();
     test_extra_board();
     test_app_flow();
+    test_app_time_driven_redraw();
     printf("score_view: ok\n");
     return 0;
 }

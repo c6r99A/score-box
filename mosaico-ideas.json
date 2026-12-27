@@ -21,7 +21,7 @@
       }
     ]
   },
-  "firmware": "ideas/fw/score-box-1.1.6.irisfw",
+  "firmware": "ideas/fw/score-box-1.1.7.irisfw",
   "website": {
     "readme": "ideas/readme.md",
     "covers": [

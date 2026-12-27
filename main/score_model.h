@@ -182,36 +182,37 @@ int sc_detect_goals(const sc_board_t *prev, const sc_board_t *cur,
 uint32_t sc_league_poll_interval_ms(const sc_board_t *b, uint8_t league_idx);
 
 /* ---- Burn-in guard (AMOLED safety) --------------------------------------
- * A static 480x480 RGB565 image left on the panel is exactly what damages it,
- * so the composition never sits still: every mode drifts by whole pixels, the
- * idle modes dim the panel, the saver drops to a minimal low-emission glyph,
- * and a periodic full-screen wash clears retained charge. */
+ * A static 480x480 RGB565 image left on the panel damages it, so the idle
+ * ladder dims the full board (DIM, held still so nothing is cut) and then
+ * switches to a low-emission night face that drifts continuously (SAVER).
+ * Inactivity NEVER auto-enters the single-dot DEEP face: pure black with one
+ * 4x4 dot is indistinguishable from a powered-off screen to the user, while
+ * SAVER already keeps ~94-96% of pixels fully off (0x0000) and moving. */
 typedef enum {
     SC_GUARD_NORMAL = 0, /* user just interacted or a goal just landed */
-    SC_GUARD_DIM,        /* 60 s idle: dim overlay, larger drift */
-    SC_GUARD_SAVER,      /* 3 min idle: minimal score card, low brightness */
-    SC_GUARD_DEEP,       /* 10 min idle: one drifting dot, near black */
+    SC_GUARD_DIM,        /* 60 s idle: dimmed full board, dx=dy=0 (no drift) */
+    SC_GUARD_SAVER,      /* 3 min idle: minimal night face, low light, drifts */
+    SC_GUARD_DEEP,       /* legacy one-dot face: kept in enum, never auto-entered */
 } sc_guard_mode_t;
 
 #define SC_GUARD_DIM_AFTER_MS   60000u
 #define SC_GUARD_SAVER_AFTER_MS 180000u
+/* Legacy threshold, kept for source compatibility only (auto guard caps at
+ * SC_GUARD_SAVER). */
 #define SC_GUARD_DEEP_AFTER_MS  600000u
-#define SC_GUARD_WASH_PERIOD_MS 60000u
 
 typedef struct {
     uint32_t last_active_ms;
     uint32_t enter_ms;
     uint32_t last_shift_ms;
-    uint32_t last_wash_ms;
     /* While now < hold_until_ms the panel is forced back to NORMAL: a goal has
      * to light the screen even if the board has been idle for ten minutes. */
     uint32_t hold_until_ms;
     int16_t dx;
     int16_t dy;
     uint8_t mode;
-    bool wash_pending;
-    /* Set while a match is worth watching: the panel may dim, but the score
-     * card must stay complete and legible, so SAVER/DEEP are not allowed. */
+    /* Set while a match is live, near kickoff or a goal is on screen. Retained
+     * for state reporting; automatic ceiling is SAVER for all states. */
     bool busy;
 } sc_guard_t;
 
@@ -223,10 +224,11 @@ void sc_guard_hold(sc_guard_t *g, uint32_t now_ms, uint32_t hold_ms);
 void sc_guard_set_busy(sc_guard_t *g, bool busy);
 /* Recompute mode and the pixel offset. Returns the new mode. */
 uint8_t sc_guard_update(sc_guard_t *g, uint32_t now_ms);
+/* Overlay alpha for dim_adaptive(): applied only to SC_GUARD_DIM in normal
+ * rendering (SAVER uses face_night's own low-light palette). */
 uint8_t sc_guard_dim_alpha(uint8_t mode);
-/* True once per wash period; the caller renders one all-black frame. */
-bool sc_guard_take_wash(sc_guard_t *g, uint32_t now_ms);
-/* Shift period per mode, used by the app to schedule redraws. */
+/* X-axis Lissajous orbit period (ms) of the night-face drift; the Y axis uses
+ * an incommensurate longer period (X + 74 s) to trace a wide band. */
 uint32_t sc_guard_shift_period_ms(uint8_t mode);
 
 #ifdef __cplusplus

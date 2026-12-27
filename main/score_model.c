@@ -331,19 +331,30 @@ static const int8_t k_orbit[32] = {
 uint32_t sc_guard_shift_period_ms(uint8_t mode)
 {
     switch (mode) {
-        case SC_GUARD_DIM: return 20000u;
-        case SC_GUARD_SAVER: return 30000u;
-        case SC_GUARD_DEEP: return 45000u;
-        default: return 1000u;
+        case SC_GUARD_DEEP: return 307000u;
+        case SC_GUARD_SAVER:
+        default: return 233000u;
     }
+}
+
+/* Sine table position in fixed-point slots (1 slot = 256 units), linearly
+ * interpolated so position advances continuously instead of stepping from
+ * one table entry to the next every several seconds. */
+static int32_t orbit_axis(uint32_t elapsed_ms, uint32_t period_ms, uint32_t shift_idx)
+{
+    const uint32_t pos = (uint32_t)(((uint64_t)(elapsed_ms % period_ms) * 32u * 256u) / period_ms);
+    const uint32_t idx = (uint32_t)((pos >> 8) + shift_idx) & 31u;
+    const int32_t frac = (int32_t)(pos & 255u);
+    const int32_t a = k_orbit[idx];
+    const int32_t b = k_orbit[(idx + 1u) & 31u];
+    return a * (256 - frac) + b * frac; /* scaled by 256, within +-32512 */
 }
 
 uint8_t sc_guard_dim_alpha(uint8_t mode)
 {
-    /* The screen saver is the match board itself, one notch darker -- not a
-     * different picture. Anything past ~30 % stops reading as "the same board
-     * at night" and starts reading as "the panel turned off", so the two idle
-     * steps stay shallow and only DEEP really goes dark. */
+    /* Only DIM applies dim_adaptive() to the match board in normal rendering.
+     * SAVER draws face_night() in its own dark palette (this value is only
+     * used if the off-screen scratch canvas allocation ever failed). */
     switch (mode) {
         case SC_GUARD_DIM: return 48u;
         case SC_GUARD_SAVER: return 72u;
@@ -359,7 +370,6 @@ void sc_guard_init(sc_guard_t *g, uint32_t now_ms)
     g->last_active_ms = now_ms;
     g->enter_ms = now_ms;
     g->last_shift_ms = now_ms;
-    g->last_wash_ms = now_ms;
     g->mode = SC_GUARD_NORMAL;
 }
 
@@ -393,16 +403,12 @@ uint8_t sc_guard_update(sc_guard_t *g, uint32_t now_ms)
     if (!g) return SC_GUARD_NORMAL;
     const uint32_t idle = now_ms - g->last_active_ms;
     uint8_t mode;
-    if (idle >= SC_GUARD_DEEP_AFTER_MS) mode = SC_GUARD_DEEP;
-    else if (idle >= SC_GUARD_SAVER_AFTER_MS) mode = SC_GUARD_SAVER;
+    /* Auto ceiling is SAVER for every state (idle or busy): SAVER is pure black
+     * over ~94-96% of the glass and still carries readable dim text/score, so
+     * it protects AMOLED without looking like a dead black screen. */
+    if (idle >= SC_GUARD_SAVER_AFTER_MS) mode = SC_GUARD_SAVER;
     else if (idle >= SC_GUARD_DIM_AFTER_MS) mode = SC_GUARD_DIM;
     else mode = SC_GUARD_NORMAL;
-
-    /* A live match keeps the score card: it may dim and it may fall back to
-     * the low-brightness saver face, which still carries the score, the
-     * minute and the half. Only the all-but-blank deep sleep is held back,
-     * because that one drops the match entirely. */
-    if (g->busy && mode > SC_GUARD_SAVER) mode = SC_GUARD_SAVER;
 
     /* A goal outranks the idle ladder: the panel comes all the way back on. */
     if (g->hold_until_ms && (int32_t)(now_ms - g->hold_until_ms) < 0) {
@@ -415,7 +421,6 @@ uint8_t sc_guard_update(sc_guard_t *g, uint32_t now_ms)
         g->mode = mode;
         g->enter_ms = now_ms;
         g->last_shift_ms = now_ms;
-        return g->mode;
     }
 
     /* While someone is watching, the board holds still: a drifting score card
@@ -429,23 +434,18 @@ uint8_t sc_guard_update(sc_guard_t *g, uint32_t now_ms)
         return g->mode;
     }
 
-    /* Orbit, not rock. Two incommensurate rates (233 s and 307 s) trace a
-     * Lissajous band wide enough that the picture visits every corner of the
-     * panel over a few minutes and no region stays lit. Recomputed every
-     * frame, so the motion is continuous and reads as drifting, not stepping. */
+    /* Orbit, not rock and not stepping. Both axes start at phase 0 so entering
+     * SAVER starts cleanly from (0,0) with no initial jump. Two incommensurate
+     * periods (233 s and 307 s for SAVER) trace a Lissajous band wide enough
+     * to visit every part of the travel region over a few minutes. Sine
+     * samples are interpolated at sub-slot resolution, so at the 200 ms app
+     * frame tick the offset advances by 0-1 px per frame (~2 px/s peak)
+     * rather than jumping up to 14 px every few seconds. */
     const int16_t amp = shift_amp(mode);
-    const uint32_t sec = now_ms / 1000u;
-    const uint32_t ix = (sec * 32u) / 233u;
-    const uint32_t iy = (sec * 32u) / 307u;
-    g->dx = (int16_t)((int32_t)k_orbit[ix % 32u] * amp / 127);
-    g->dy = (int16_t)((int32_t)k_orbit[(iy + 8u) % 32u] * amp / 127);
+    const uint32_t elapsed = now_ms - g->enter_ms;
+    const uint32_t px_ms = sc_guard_shift_period_ms(mode);
+    const uint32_t py_ms = px_ms + 74000u;
+    g->dx = (int16_t)(orbit_axis(elapsed, px_ms, 0u) * (int32_t)amp / 32512);
+    g->dy = (int16_t)(orbit_axis(elapsed, py_ms, 0u) * (int32_t)amp / 32512);
     return g->mode;
-}
-
-bool sc_guard_take_wash(sc_guard_t *g, uint32_t now_ms)
-{
-    if (!g) return false;
-    if (now_ms - g->last_wash_ms < SC_GUARD_WASH_PERIOD_MS) return false;
-    g->last_wash_ms = now_ms;
-    return true;
 }

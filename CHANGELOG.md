@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 1.1.7 — 2026-12-27
+
+**修屏保黑到像关机、进球动画被冻结不播、表盘分针与闪烁停更；平滑漂移并保证屏保像素零裁切。**
+
+- 帧脏签名（`frame_signature`）纳入时间相位：进球 8 秒接管每帧（200ms tick）重绘（修复前 8 秒只画第 0 帧静态画面）；NORMAL/DIM 下表盘分针跨分钟刷新、单场横幅 380ms 闪烁与双/三场 LIVE 灯 500ms 闪烁按节拍重绘，不再等网络 `updated_ms` 变化才动。
+- 屏保自动阶梯取消 DEEP：无操作 60s 进 DIM（看板调暗不漂移）、180s 进 SAVER 夜面，之后一直保持 SAVER，不再因 10 分钟空闲掉到“纯黑底一颗 4×4 暗点”的假黑屏状态。`SC_GUARD_DEEP` 枚举与渲染保留兼容但不被自动进入。
+- SAVER 轨道改为 32 格正弦表定点线性插值的连续 Lissajous 曲线（周期 233s / 307s），从 `(0,0)` 起振，200ms 帧间隔单步位移不超过 1px（原表索引跳步最大 14px）。
+- `content_bounds()` 改为逐像素精确包围盒：SAVER 夜面任意偏移夹紧后亮像素数严格守恒（实测 3,721 组偏移 0 丢失，`x` 最大 478，不再擦边丢 8px）。
+- 删除从未真正显示的 60 秒 wash 黑帧逻辑（异步 invalidate 在同一 tick 内被下一帧覆盖）及死接口 `sc_guard_take_wash`；`sc_guard_shift_period_ms` 改为真实轨道周期并接入轨道计算；修正 DIM 首注释、busy 注释、SAVER 换页注释、fallback 分支一致性。
+- 测试：新增 `test_app_time_driven_redraw` 端到端回归（时钟跨分钟无 ingest 也刷新、横幅 380ms 闪烁、进球动画 4.6s ≥15 次不同帧重绘、超时保持 SAVER 且亮像素充足），`test_parse`/`test_view` 增加平滑轨道与精确零丢失断言；主机 `ctest` 2/2 通过。
+- 修复系统级自动熄屏在比分盒底下触发导致的真黑屏与帧冻结：`idle_sleep_policy` 由 `IDLE_SLEEP_NEVER` 改为 `IDLE_SLEEP_DISABLED`（原写法只清默认超时，仍会被持久化的用户 `idle_sleep_minutes` 覆盖；系统熄屏后物理面板黑屏、`on_frame` 暂停，但截图仍可能抓到缓存亮板）。同时处理 `MOSAICO_PRODUCT_EVENT_POWER` 标脏重绘。
+- 修复 NTP 未完成同步时表盘停在 12:00：`now_epoch()` / `tz_offset_sec()` 在 `unix_time >= 1700000000`（现代有效时间戳）时即采用系统 epoch，不再强绑 `snap.synchronized`（NTP UDP 123 被网络拦截但 HTTPS 比分已拉通时，`time(NULL)` 经证书有效期校验已是正确时间）。
+- 本地开发版持久化与真机终验：保存后核验到 Vibe Mode 新建了不同本地卡 ID（最终有效卡 `d1bb1b`），已按详情页 ID 像素比对清除过时的同名开发卡 `d334fa`（不动 `mini_box` 等其他项目卡与商店卡）。独立 C 验收在 1.1.7 上全部通过：3 小时空闲上限锁 SAVER、SAVER 1h 单步最大 1px 且 1h 真实渲染 0 丢像素（最小留边 1px）、时钟无 ingest 跨分钟刷新、双行 LIVE 6s 12 次帧变化、进球 6.6s 34 次重绘 35 种不同帧、11m40s 空闲仍为完整夜面（10,896 亮像素而非 16px 单点）。真机切到其他应用再回「我的 IDEA」运行本地开发卡，回读仍为 `1.1.7` / `normal` / `crash_count=0`。
+
 ## 1.1.6 — 2026-12-25
 
 **修非内嵌像素队徽拉取失败（如赫尔城 vs 利物浦只见利物浦徽）。只修下载可靠性，不改像素图标资产与像素格式。**

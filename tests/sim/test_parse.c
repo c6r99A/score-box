@@ -166,14 +166,16 @@ static void test_guard(void)
         assert(g.dx == 0 && g.dy == 0);
     }
     assert(sc_guard_update(&g, SC_GUARD_SAVER_AFTER_MS + 1u) == SC_GUARD_SAVER);
-    assert(sc_guard_update(&g, SC_GUARD_DEEP_AFTER_MS + 1u) == SC_GUARD_DEEP);
+    /* Auto guard never enters the near-black one-dot DEEP face, even idle for
+     * far longer than the legacy 10 min threshold. */
+    assert(sc_guard_update(&g, SC_GUARD_DEEP_AFTER_MS + 1u) == SC_GUARD_SAVER);
+    assert(sc_guard_update(&g, 3600000u) == SC_GUARD_SAVER);
 
-    /* Drift stays inside the amplitude the orbit was designed for: the picture
-     * may leave the panel edge and wrap, so the cap is the walk radius. */
+    /* Drift stays inside the SAVER night-face orbit amplitude (72 px). */
     for (uint32_t t = 0; t < 300000u; t += 500u) {
         (void)sc_guard_update(&g, t);
-        assert(g.dx >= -180 && g.dx <= 180);
-        assert(g.dy >= -180 && g.dy <= 180);
+        assert(g.dx >= -72 && g.dx <= 72);
+        assert(g.dy >= -72 && g.dy <= 72);
     }
 
     sc_guard_touch(&g, 300001u);
@@ -198,12 +200,30 @@ static void test_guard(void)
         assert(moved);
     }
 
-    /* The wash fires once per period. */
-    sc_guard_t w;
-    sc_guard_init(&w, 0u);
-    assert(!sc_guard_take_wash(&w, 1000u));
-    assert(sc_guard_take_wash(&w, SC_GUARD_WASH_PERIOD_MS));
-    assert(!sc_guard_take_wash(&w, SC_GUARD_WASH_PERIOD_MS + 1000u));
+    /* Continuous orbit: at the 200 ms app frame tick the offset never jumps by
+     * more than 1 px per axis (old table-index stepping jumped up to 14 px). */
+    {
+        sc_guard_t s;
+        sc_guard_init(&s, 0u);
+        const uint32_t t0 = SC_GUARD_SAVER_AFTER_MS + 1000u;
+        assert(sc_guard_update(&s, t0) == SC_GUARD_SAVER);
+        int16_t px = s.dx, py = s.dy;
+        int32_t minx = s.dx, maxx = s.dx;
+        for (uint32_t t = t0 + 200u; t < t0 + 600000u; t += 200u) {
+            assert(sc_guard_update(&s, t) == SC_GUARD_SAVER);
+            const int32_t jx = (int32_t)s.dx - (int32_t)px;
+            const int32_t jy = (int32_t)s.dy - (int32_t)py;
+            assert(jx >= -1 && jx <= 1);
+            assert(jy >= -1 && jy <= 1);
+            assert(s.dx >= -72 && s.dx <= 72);
+            assert(s.dy >= -72 && s.dy <= 72);
+            if (s.dx < minx) minx = s.dx;
+            if (s.dx > maxx) maxx = s.dx;
+            px = s.dx;
+            py = s.dy;
+        }
+        assert(maxx - minx > 40); /* wide travel, not a tiny wobble */
+    }
 }
 
 /* S赛临时工单：扁平数组、过期即丢、标记位不占联赛槽。 */
