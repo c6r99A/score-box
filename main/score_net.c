@@ -34,6 +34,31 @@ static const char *const k_urls[SC_LEAGUE_COUNT] = {
     "https://site.api.espn.com/apis/site/v2/sports/soccer/uefa.champions/scoreboard",
 };
 
+bool score_net_parse_http_date(const char *s, int64_t *out_epoch)
+{
+    if (!s || !out_epoch) return false;
+    const char *comma = strchr(s, ',');
+    if (!comma) return false;
+    int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
+    char mon[4] = {0};
+    if (sscanf(comma + 1, "%d %3s %d %d:%d:%d", &day, mon, &year, &hh, &mm, &ss) != 6) return false;
+    static const char k_mon[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *mp = strstr(k_mon, mon);
+    if (!mp || (mp - k_mon) % 3 != 0) return false;
+    if (day < 1 || day > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60) return false;
+    if (year < 2023) return false;
+    const int month = (int)(mp - k_mon) / 3 + 1;
+    const int y = year - (month <= 2);
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const int mp2 = (month + 9) % 12;
+    const unsigned doy = (unsigned)((153 * mp2 + 2) / 5 + day - 1);
+    const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    const int64_t days = (int64_t)era * 146097 + (int64_t)doe - 719468;
+    *out_epoch = days * 86400 + hh * 3600 + mm * 60 + ss;
+    return true;
+}
+
 void sc_net_set_ingest(sc_net_ingest_fn fn) { s_ingest = fn; }
 
 const char *sc_net_url(uint8_t league_idx)
@@ -149,6 +174,7 @@ void sc_net_sync_feeds(const sc_match_t *list, int n) { (void)list; (void)n; }
 
 #else /* ESP_PLATFORM */
 
+#include <strings.h>
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -193,43 +219,28 @@ static bool clock_is_set(void)
 
 static void apply_http_date_header(const char *s)
 {
-    /* RFC 7231 IMF-fixdate, e.g. "Sun, 27 Dec 2026 14:05:30 GMT" (GMT/UTC). */
-    if (!s) return;
-    const char *comma = strchr(s, ',');
-    if (!comma) return;
-    int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
-    char mon[4] = {0};
-    if (sscanf(comma + 1, "%d %3s %d %d:%d:%d", &day, mon, &year, &hh, &mm, &ss) != 6) return;
-    static const char k_mon[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    const char *mp = strstr(k_mon, mon);
-    if (!mp || (mp - k_mon) % 3 != 0) return;
-    if (day < 1 || day > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60) return;
-    if (year < 2023) return;
-    const int month = (int)(mp - k_mon) / 3 + 1;
-    const int y = year - (month <= 2);
-    const int era = (y >= 0 ? y : y - 399) / 400;
-    const unsigned yoe = (unsigned)(y - era * 400);
-    const int mp2 = (month + 9) % 12;
-    const unsigned doy = (unsigned)((153 * mp2 + 2) / 5 + day - 1);
-    const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
-    const int64_t days = (int64_t)era * 146097 + (int64_t)doe - 719468;
-    const int64_t epoch = days * 86400 + hh * 3600 + mm * 60 + ss;
+    if (clock_is_set() || !s) return;
+    int64_t epoch = 0;
+    if (!score_net_parse_http_date(s, &epoch)) return;
     if (epoch < SC_CLOCK_VALID_EPOCH) return;
     struct timeval tv = { .tv_sec = (time_t)epoch, .tv_usec = 0 };
-    settimeofday(&tv, NULL);
-    ESP_LOGW(SC_NET_TAG, "system clock set from HTTP Date -> epoch=%lld", (long long)epoch);
+    if (settimeofday(&tv, NULL) == 0) {
+        ESP_LOGW(SC_NET_TAG, "system clock set from HTTP Date -> epoch=%lld", (long long)epoch);
+    }
 }
 
-/* Harvest the Date header from any HTTP response that already succeeded on
- * this board (e.g. ESPN score fetches). Uses zero extra network requests and
- * works even when plain-HTTP probe URLs are blocked by the local router. */
-static void harvest_clock_from_client(esp_http_client_handle_t cli)
+/* 1.1.13 root-cause fix: esp_http_client_get_header() looks up client->request->headers
+ * (OUTGOING request headers), where Date never exists, so the clock stayed at 1970 and
+ * the dial stayed at 12:00 forever even with healthy network. Read the RESPONSE Date
+ * header via HTTP_EVENT_ON_HEADER instead (independent of CONFIG_ESP_HTTP_CLIENT_SAVE_RESPONSE_HEADERS). */
+static esp_err_t clock_http_event_handler(esp_http_client_event_t *evt)
 {
-    if (clock_is_set() || !cli) return;
-    char *date_hdr = NULL;
-    if (esp_http_client_get_header(cli, "Date", &date_hdr) == ESP_OK && date_hdr) {
-        apply_http_date_header(date_hdr);
+    if (!evt || clock_is_set()) return ESP_OK;
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key && evt->header_value &&
+        strcasecmp(evt->header_key, "Date") == 0) {
+        apply_http_date_header(evt->header_value);
     }
+    return ESP_OK;
 }
 
 /* Plain HTTP carries no certificate time check, so it works even while the
@@ -247,17 +258,17 @@ static bool sync_clock_from_http(void)
             .timeout_ms = 4000,
             .buffer_size = 1024,
             .disable_auto_redirect = true,
+            .event_handler = clock_http_event_handler,
         };
         esp_http_client_handle_t cli = esp_http_client_init(&cfg);
         if (!cli) continue;
         bool ok = false;
         if (esp_http_client_open(cli, 0) == ESP_OK) {
             (void)esp_http_client_fetch_headers(cli);
-            char *date_hdr = NULL;
-            if (esp_http_client_get_header(cli, "Date", &date_hdr) == ESP_OK && date_hdr) {
-                apply_http_date_header(date_hdr);
-                ok = clock_is_set();
-            }
+            /* Date is harvested by clock_http_event_handler on HTTP_EVENT_ON_HEADER
+             * (and possibly during open()). Never call esp_http_client_get_header()
+             * here: it searches outgoing request headers and always misses Date. */
+            ok = clock_is_set();
         }
         esp_http_client_close(cli);
         esp_http_client_cleanup(cli);
@@ -274,6 +285,7 @@ static int fetch_url(const char *url, char *buf, size_t cap)
         .buffer_size = 2048,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .keep_alive_enable = true,
+        .event_handler = clock_http_event_handler,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) return -1;
@@ -282,7 +294,6 @@ static int fetch_url(const char *url, char *buf, size_t cap)
     int total = 0;
     if (esp_http_client_open(cli, 0) != ESP_OK) goto done;
     (void)esp_http_client_fetch_headers(cli);
-    harvest_clock_from_client(cli);
     if (esp_http_client_get_status_code(cli) != 200) goto done;
 
     while ((size_t)total + 1u < cap) {
@@ -577,6 +588,7 @@ static uint8_t *fetch_blob(const char *url, size_t max, size_t *out_len)
         .buffer_size = 2048,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .keep_alive_enable = true,
+        .event_handler = clock_http_event_handler,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) return NULL;
@@ -641,6 +653,7 @@ static bool crest_fetch(const char *id)
             .buffer_size = 1024,
             .crt_bundle_attach = esp_crt_bundle_attach,
             .keep_alive_enable = true,
+            .event_handler = clock_http_event_handler,
         };
         esp_http_client_handle_t cli = esp_http_client_init(&cfg);
         if (!cli) return false;

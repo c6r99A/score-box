@@ -5,6 +5,7 @@
  * scoreboard, ingest a goal, and confirm the alert and banner fire exactly once.
  * Frames are also written as PPM so the previews can be reviewed. */
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 #include "score_app.h"
 #include "score_font.h"
 #include "score_model.h"
+#include "score_net.h"
 #include "score_render.h"
 #include "score8_render.h"
 
@@ -783,8 +785,181 @@ static void test_app_time_driven_redraw(void)
     free(pre);
 }
 
+static void test_http_date_parser(void)
+{
+    int64_t ep = 0;
+    assert(score_net_parse_http_date("Mon, 28 Dec 2026 00:11:37 GMT", &ep));
+    assert(ep == (int64_t)1798416697);
+    assert(score_net_parse_http_date("Thu, 31 Dec 2026 23:59:59 GMT", &ep));
+    assert(ep == (int64_t)1798761599);
+    assert(score_net_parse_http_date("Fri, 01 Jan 2027 00:00:00 GMT", &ep));
+    assert(ep == (int64_t)1798761600);
+
+    assert(!score_net_parse_http_date(NULL, &ep));
+    assert(!score_net_parse_http_date("", &ep));
+    assert(!score_net_parse_http_date("no-comma 28 Dec 2026 00:00:00 GMT", &ep));
+    assert(!score_net_parse_http_date("Mon, 32 Dec 2026 00:00:00 GMT", &ep));
+    assert(!score_net_parse_http_date("Mon, 28 Xyz 2026 00:00:00 GMT", &ep));
+    assert(!score_net_parse_http_date("Mon, 28 Dec 2020 00:00:00 GMT", &ep));
+}
+
+static int is_orange_px(uint16_t p)
+{
+    const int r = (p >> 11) & 0x1F, g = (p >> 5) & 0x3F, b = p & 0x1F;
+    return r >= 27 && g >= 35 && g <= 41 && b <= 8;
+}
+
+static int is_yellow_px(uint16_t p)
+{
+    const int r = (p >> 11) & 0x1F, g = (p >> 5) & 0x3F, b = p & 0x1F;
+    return r >= 27 && g >= 51 && g <= 57 && b <= 12;
+}
+
+static int s_ring_r = 24;
+
+static double minute_hand_angle(const uint16_t *fb, int cx, int cy)
+{
+    double sx = 0.0, sy = 0.0;
+    const double r0 = 0.64 * s_ring_r, r1 = 0.86 * s_ring_r;
+    for (int y = cy - 60; y <= cy + 60; ++y) {
+        for (int x = cx - 60; x <= cx + 60; ++x) {
+            const double d = sqrt((double)(x - cx) * (x - cx) + (double)(y - cy) * (y - cy));
+            if (d > r0 && d < r1 && is_orange_px(fb[y * SC_LCD_W + x])) {
+                const double a = atan2((double)(x - cx), (double)(cy - y));
+                sx += cos(a);
+                sy += sin(a);
+            }
+        }
+    }
+    assert(sx != 0.0 || sy != 0.0);
+    double deg = atan2(sy, sx) * 180.0 / 3.14159265358979323846;
+    if (deg < 0) deg += 360.0;
+    return deg;
+}
+
+static void find_clock_ring(const uint16_t *fb, int *out_cx, int *out_cy)
+{
+    double best = -1.0;
+    int bx = 0, by = 0, br = 24;
+    for (int r = 22; r <= 50; ++r) {
+        if (r > 26 && r < 44) continue;
+        for (int cy = 180; cy <= 360; cy += 2) {
+            for (int cx = 40; cx <= 150; cx += 2) {
+                int hits = 0;
+                for (int a = 0; a < 360; a += 10) {
+                    const double rad = a * 3.14159265358979323846 / 180.0;
+                    for (int dr = -1; dr <= 1; ++dr) {
+                        const int x = cx + (int)lround(sin(rad) * (r + dr));
+                        const int y = cy - (int)lround(cos(rad) * (r + dr));
+                        if (x < 0 || x >= SC_LCD_W || y < 0 || y >= SC_LCD_H) continue;
+                        const uint16_t p = fb[y * SC_LCD_W + x];
+                        if (((p >> 11) & 0x1F) >= 27 && ((p >> 5) & 0x3F) >= 55) { ++hits; break; }
+                    }
+                }
+                const double score = (double)hits / 36.0;
+                if (score > best) { best = score; bx = cx; by = cy; br = r; }
+            }
+        }
+    }
+    assert(best >= 0.8);
+    s_ring_r = br;
+    *out_cx = bx;
+    *out_cy = by;
+}
+
+static void setup_pre_match(sc_match_t *m)
+{
+    memset(m, 0, sizeof(*m));
+    strcpy(m->id, "401883999");
+    m->league_idx = 1;
+    strcpy(m->league_tag, "西甲");
+    strcpy(m->home_abbr, "西班牙人");
+    strcpy(m->away_abbr, "巴萨");
+    strcpy(m->home_id, "100");
+    strcpy(m->away_id, "132");
+    m->state = SC_STATE_PRE;
+    m->minute = -1;
+}
+
+static void test_pre_clock_and_kickoff_bitmap(void)
+{
+    sc_board_t b;
+    memset(&b, 0, sizeof(b));
+    b.count = 1;
+    b.updated_ms = 1000u;
+    b.ok_mask = 0x1Fu;
+    setup_pre_match(&b.m[0]);
+
+    /* Anchor to a local CST midnight derived purely from arithmetic. */
+    const int64_t base_local = ((1798416000LL + 8LL * 3600LL) / 86400LL) * 86400LL;
+    const int64_t kickoff_2200 = base_local + 22LL * 3600LL - 8LL * 3600LL;
+
+    uint16_t *fb = new_fb();
+    mosaico_canvas_t c;
+    mosaico_canvas_init(&c, fb, SC_LCD_W, SC_LCD_H);
+
+    const int mins[3] = { 0, 15, 45 };
+    const double exp_ang[3] = { 0.0, 90.0, 270.0 };
+    for (int i = 0; i < 3; ++i) {
+        setup_pre_match(&b.m[0]);
+        b.m[0].start_epoch = kickoff_2200;
+
+        sc_view_t v;
+        memset(&v, 0, sizeof(v));
+        v.board = &b;
+        v.tz_offset_sec = 8 * 3600;
+        /* now_epoch chosen so local CST minute is exactly mm, 2 hours before kickoff */
+        const int64_t local_target = base_local + 20LL * 3600LL + (int64_t)mins[i] * 60LL;
+        v.now_epoch = local_target - (int64_t)v.tz_offset_sec;
+        v.guard_mode = SC_GUARD_NORMAL;
+        v.network_online = true;
+        sc8_render(&c, &v);
+
+        int cx = 0, cy = 0;
+        find_clock_ring(fb, &cx, &cy);
+        const double ang = minute_hand_angle(fb, cx, cy);
+        double diff = ang - exp_ang[i];
+        if (diff < 0) diff = -diff;
+        if (diff > 180.0) diff = 360.0 - diff;
+        assert(diff <= 8.0); /* minute hand tracks actual minute, not stuck at 12:00 */
+    }
+
+    /* Kickoff HH:MM digits render in yellow and change with start_epoch. */
+    uint16_t *fb1 = new_fb(), *fb2 = new_fb();
+    mosaico_canvas_t c1, c2;
+    mosaico_canvas_init(&c1, fb1, SC_LCD_W, SC_LCD_H);
+    mosaico_canvas_init(&c2, fb2, SC_LCD_W, SC_LCD_H);
+    for (int pass = 0; pass < 2; ++pass) {
+        setup_pre_match(&b.m[0]);
+        b.m[0].start_epoch = kickoff_2200 + pass * 600LL;
+        sc_view_t v;
+        memset(&v, 0, sizeof(v));
+        v.board = &b;
+        v.tz_offset_sec = 8 * 3600;
+        v.now_epoch = base_local + 20LL * 3600LL - (int64_t)v.tz_offset_sec;
+        v.guard_mode = SC_GUARD_NORMAL;
+        v.network_online = true;
+        sc8_render(pass == 0 ? &c1 : &c2, &v);
+    }
+    int yel1 = 0, yel_diff = 0;
+    for (int y = 275; y < 335; ++y) {
+        for (int x = 170; x < 390; ++x) {
+            if (is_yellow_px(fb1[y * SC_LCD_W + x])) ++yel1;
+            if (is_yellow_px(fb1[y * SC_LCD_W + x]) != is_yellow_px(fb2[y * SC_LCD_W + x])) ++yel_diff;
+        }
+    }
+    assert(yel1 > 30);      /* yellow HH:MM digits are actually drawn */
+    assert(yel_diff > 10);  /* changing kickoff minute changes rendered HH:MM digits */
+
+    free(fb);
+    free(fb1);
+    free(fb2);
+}
+
 int main(void)
 {
+    test_http_date_parser();
+    test_pre_clock_and_kickoff_bitmap();
     test_shift_and_dim();
     test_league_marks();
     test_badge_png();

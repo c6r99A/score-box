@@ -35,6 +35,10 @@ void sc_net_inject(uint8_t league_idx, const char *json, size_t len);
 
 const char *sc_net_url(uint8_t league_idx);
 
+/* Parse RFC 7231 IMF-fixdate ("Mon, 28 Dec 2026 00:11:37 GMT") into UTC epoch
+ * seconds. Pure function shared by the firmware clock sync and host tests. */
+bool score_net_parse_http_date(const char *s, int64_t *out_epoch);
+
 /* ---- club crests -------------------------------------------------------
  * 队徽不进固件：按 ESPN team id 从数据出口取 52x52 RGB565，只留在 PSRAM，
  * 退出应用即释放。每一支球队都走同一条路，所以不会出现「这几队有徽、那几

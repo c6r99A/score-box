@@ -79,6 +79,15 @@ target_link_libraries(score_view_test PRIVATE
     mosaico::gfx
     mosaico::canvas_font)
 add_test(NAME score_view COMMAND score_view_test)
+
+add_executable(score_led_unit_test
+    test_led_clock.c
+    "${PRODUCT_ROOT}/main/score_led.c")
+set_property(TARGET score_led_unit_test PROPERTY C_STANDARD 11)
+target_compile_options(score_led_unit_test PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+target_compile_definitions(score_led_unit_test PRIVATE SC_LED_HOST=1)
+target_include_directories(score_led_unit_test PRIVATE "${PRODUCT_ROOT}/main")
+add_test(NAME score_led_unit COMMAND score_led_unit_test)
 # The host build reads club badges from disk instead of the flash table the
 # firmware uses, so point it at the same dist/crest the widget ships. Without
 # this every badge slot falls back to a first-character tile.

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.1.13 — 2026-12-28
+
+- 清理 `sync_clock_from_http` 内残留的旧 `esp_http_client_get_header` 复查（避免校时已成功仍打印 `HTTP Date clock sync failed` 误报）；新增 `test_pre_clock_and_kickoff_bitmap` 位图测试锁定表针分钟角度（0°/90°/270°）与黄色 `HH:MM` 开赛字渲染，主机 ctest 3/3 通过。
+
+**根治 1.1.9–1.1.12 模拟时钟始终停在 12:00 的代码级根因，并把进球扩展板灯效改为清晰可见的 6 秒全场点亮追逐。**
+
+- 时钟根因（模拟器联网实测复现 + IDF 6.2 源码核实）：自 1.1.9 起 `score_net.c` 的 `harvest_clock_from_client()` 与 `sync_clock_from_http()` 用 `esp_http_client_get_header(cli, "Date", ...)` 取响应 Date 头；而 IDF 6.2 `esp_http_client.c` 中该函数查的是 `client->request->headers`（**我方发出的请求头**，根本不含 `Date`），响应头在 `client->response->headers` 里且受 `CONFIG_ESP_HTTP_CLIENT_SAVE_RESPONSE_HEADERS` 裁剪。因此 `Date` 永远取不到、`time(NULL)` 停在 1970、`now_epoch()` 恒返回 0，表盘双针恒指 12:00（真机与模拟器皆然）。
+- 时钟修法：提取纯函数 `score_net_parse_http_date()`（RFC-7231 IMF-fixdate → UTC epoch，主机/目标共用），新增 `HTTP_EVENT_ON_HEADER` 事件回调 `clock_http_event_handler`（大小写不敏感匹配响应 `Date`，不受上述 Kconfig 裁剪影响），在全部 4 个 `esp_http_client_config_t`（纯 HTTP 探测、`fetch_url` 比分/临时场轮询、`fetch_blob`、`crest_fetch`）上挂接，删除错误的 `get_header` 读取。校时后表针立即显示北京时间并随系统时钟走字。
+- 扩展板灯效增强（`score_led.c`）：原进球追逐仅 1.5s 且前 200ms 后才 2 亮 4 暗（暗珠再除 3，叠加 96/255 限流后实测仅约 `RGB(24,11,2)`），伴随长音效时肉眼极易漏看。现改为 6s 窗口（在 8s 进球接管期内）：前 400ms 6 灯全量彩色满亮，随后追逐亮珠跑动、其余 4 灯保持完整主队琥珀/客队青色底色不再除 3；图案计算与 RMT 发送解耦，主机可直接断言每颗灯珠 RGB；新增 `sc_led_get_rgb` 诊断读回。
+- 测试：新增 Date 解析精确 epoch 与非法串拒绝断言（`test_view.c`）、6 灯进球/追逐全亮与回落比分灯条断言（`test_led_clock.c`）；主机 `ctest` 3/3 通过。沿用 1.1.12 的 USB IRIS 挂载自愈与横幅常亮、未开赛 `HH:MM 开赛` 显示。
+
 ## 1.1.12 — 2026-12-28
 
 **补齐 1.1.11 自愈盲区：USB 协议栈启动但未物理挂载（`tud_mounted()==false`，电脑端显示 `VID_0000` 描述符请求失败）时的 USB 控制器/PHY 硬复位自愈（不黑屏、不进深睡）。**
