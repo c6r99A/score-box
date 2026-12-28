@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.1.14 — 2026-12-28
+
+- **根治「USB 一坏就回不了 Vibe Mode、只能叫人按按键」的应用层结构性缺陷**：
+  1. 删除 1.1.12 加入的 `iris_keepalive_task`（`iris_guard`）每 ~63 秒停 IRIS、关开 USB UTMI 总线时钟并硬复位 USB 寄存器的循环：实测它清不掉 S31 CPU-only 看门狗复位遗留的 HS USB DMA 状态，反而每 63 秒触发一次 Windows 重新枚举失败（`VID_0000&PID_0002` Code 43，`LastArrivalDate` 每分钟跳动一次）。恢复官方 1.1.6 的做法：启动时干净调用一次 `mosaico_iris_start()`，运行期绝不后台拆断 USB 总线。
+  2. 新增局域网 Wi-Fi 切换生命线（`score_recovery_http.c` + 纯 C 鉴权 `score_recovery_auth.c`）：在固定 TCP **19789** 端口提供 `GET /health`（只读版本探测）与 `POST /vibe`（需 `X-SB-Token` 头，token 由本机 Wi-Fi STA MAC 确定性派生、常量时间比对；独立 `ctrl_port = ESP_HTTPD_DEF_CTRL_PORT + 7`、PSRAM 栈、3 个最大连接，不干扰 `board_prov_http`）。校验通过后严格按官方 `mosaico_iris.c` `enter_recovery_rpc` 的顺序执行 `esp_iris_mark_planned_restart()` → `mosaico_boot_request_recovery()`（先验证 `vibe_mode` 分区镜像并写 `sysmeta` 启动意图）→ 6144 内部 RAM 栈任务延时 1.5s 执行 `esp_restart()` 干净重启进 Vibe Mode（绝不使用 esptool `--after hard-reset` 看门狗硬复位）。
+  3. 主机单测新增 `test_recovery_auth.c`（确定性、MAC 区分、大小写兼容、截断/超长/非 hex/NULL 拒绝）；`common_sources` 只加纯 C 的 `score_recovery_auth.c`，HTTP 服务文件放在 `firmware_sources` 仅编进固件。其余 1.1.13 修复（HTTP `Date` 响应头校时走字、6s 六灯全亮追逐、KICK OFF 横幅与白框常亮、`HH:MM 开赛`）原样保留。
+
 ## 1.1.13 — 2026-12-28
 
 - 清理 `sync_clock_from_http` 内残留的旧 `esp_http_client_get_header` 复查（避免校时已成功仍打印 `HTTP Date clock sync failed` 误报）；新增 `test_pre_clock_and_kickoff_bitmap` 位图测试锁定表针分钟角度（0°/90°/270°）与黄色 `HH:MM` 开赛字渲染，主机 ctest 3/3 通过。
